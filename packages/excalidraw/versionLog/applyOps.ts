@@ -3,10 +3,10 @@
  * direction. 
  * 
  * Direction:
- *   - "forward":  apply each op as it was originally — moves x/y by
- *                 +(dx, dy), sets angle to `op.to`, etc.
- *   - "backward": invert each op — moves x/y by -(dx, dy), sets angle
- *                 to `op.from`, etc.
+ *   - "forward":  apply each op as it was originally — puts x/y at
+ *                 `op.to`, sets angle to `op.to`, etc.
+ *   - "backward": invert each op — puts x/y back at `op.from`, sets
+ *                 angle to `op.from`, etc.
  *
  */
 
@@ -46,16 +46,21 @@ export type ApplyDirection = "forward" | "backward";
  * that moved that way — no op names an arrow whose end only follows a
  * remapped or skipped change, so a caller tracking what it touched has
  * to be told.
+ *
+ * `displaced` are elements the replay put somewhere their history didn't
+ * (a placement), whose moves and resizes apply as changes rather than as
+ * recorded geometry (`applyOpToScene`).
  */
 export const applyOpsToScene = (
   ops: readonly LogOperation[],
   scene: SceneSnapshot,
   direction: ApplyDirection,
+  displaced: ReadonlySet<string> = new Set(),
 ): string[] => {
   const iter = direction === "backward" ? [...ops].reverse() : ops;
   const followed: string[] = [];
   for (const op of iter) {
-    applyOpToScene(op, scene, direction);
+    applyOpToScene(op, scene, direction, false, displaced);
     followed.push(
       ...followBindings(scene, new Set(getOperationElementIds(op))),
     );
@@ -313,17 +318,29 @@ const applyConsequentOps = (
       getOperationElementIds(c).some((id) => isElbowArrow(scene.get(id))),
   );
   for (const c of direction === "backward" ? replayed.reverse() : replayed) {
-    applyOpToScene(c, scene, direction);
+    applyOpToScene(c, scene, direction, true);
   }
 };
 
+/**
+ * Moves and resizes write the recorded geometry: where the element was put,
+ * not how far it went, so a skipped earlier move of the same element doesn't
+ * leave it short. Two cases stay relative. A follower (`asFollower`) went
+ * where whatever it followed sent it — an arrow translating with both its
+ * ends — so it is carried by the same displacement from wherever that now
+ * is. A `displaced` element was moved by a placement to its stand-in, which
+ * its recorded geometry knows nothing of, so writing that would undo it.
+ */
 const applyOpToScene = (
   op: LogOperation,
   scene: SceneSnapshot,
   direction: ApplyDirection,
+  asFollower = false,
+  displaced: ReadonlySet<string> = new Set(),
 ): void => {
   const forward = direction === "forward";
   const sign = forward ? 1 : -1;
+  const relative = (id: string) => asFollower || displaced.has(id);
 
   switch (op.kind) {
     // -------------------- lifecycle --------------------
@@ -358,24 +375,33 @@ const applyOpToScene = (
     case "move": {
       const el = scene.get(op.elementId);
       if (el) {
-        updateElement(scene, op.elementId, {
-          x: el.x + sign * op.dx,
-          y: el.y + sign * op.dy,
-        });
+        updateElement(
+          scene,
+          op.elementId,
+          relative(op.elementId)
+            ? { x: el.x + sign * op.dx, y: el.y + sign * op.dy }
+            : forward
+            ? op.to
+            : op.from,
+        );
       }
       applyConsequentOps(op, scene, direction);
       break;
     }
     case "move-group": {
+      const positions = forward ? op.toPositions : op.fromPositions;
       for (const id of op.elementIds) {
         const el = scene.get(id);
         if (!el) {
           continue;
         }
-        updateElement(scene, id, {
-          x: el.x + sign * op.dx,
-          y: el.y + sign * op.dy,
-        });
+        // a member the move didn't record moves by the group's displacement
+        const recorded = relative(id) ? undefined : positions[id];
+        updateElement(
+          scene,
+          id,
+          recorded ?? { x: el.x + sign * op.dx, y: el.y + sign * op.dy },
+        );
       }
       applyConsequentOps(op, scene, direction);
       break;
@@ -418,11 +444,12 @@ const applyOpToScene = (
     case "resize":
     case "arrow-resize": {
       const el = scene.get(op.elementId);
-      // Scaled by the same matrix that places it, a stand-in's edges land
-      // wherever that matrix sends them, so any edge it shares with a
-      // partner stays shared. Taking the recorded size would not.
+      // A placement may have resized it too, so a displaced element scales
+      // by the recorded factors; its edges land wherever the matrix that
+      // places it sends them, which keeps any edge it shares with a partner
+      // shared.
       const dims =
-        el && op.kind === "resize" && op.onStandIn
+        el && op.kind === "resize" && !asFollower && displaced.has(el.id)
           ? {
               width: el.width * (forward ? op.scaleX : 1 / op.scaleX),
               height: el.height * (forward ? op.scaleY : 1 / op.scaleY),
@@ -445,8 +472,6 @@ const applyOpToScene = (
           // The points are the shape and width / height only their
           // extent, so they scale by as much as the extent changes —
           // about the origin, which is where the matrix just put it.
-          // Measured off the element rather than the op's factors, so a
-          // stand-in of another size ends up consistent too.
           if ("points" in el) {
             const sx = el.width === 0 ? 1 : dims.width / el.width;
             const sy = el.height === 0 ? 1 : dims.height / el.height;
@@ -454,7 +479,7 @@ const applyOpToScene = (
               points: el.points.map(([px, py]) => [px * sx, py * sy]),
             };
           }
-        } else {
+        } else if (relative(op.elementId)) {
           position = resizedPosition(
             el,
             op.transform,
@@ -462,6 +487,8 @@ const applyOpToScene = (
             dims.width,
             dims.height,
           );
+        } else {
+          position = forward ? op.toPosition : op.fromPosition;
         }
         updateElement(scene, op.elementId, {
           ...position,

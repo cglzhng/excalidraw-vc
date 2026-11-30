@@ -28,8 +28,6 @@ import {
   isArrowElement,
   isBindableElement,
   isBoundToContainer,
-  isFreeDrawElement,
-  isLinearElement,
   isTextElement,
   orderByFractionalIndex,
 } from "@excalidraw/element";
@@ -46,7 +44,11 @@ import {
 import { followBindings } from "./followBindings";
 import { alignmentReferences, placeStandInsDropping } from "./placement";
 import { applyRemapsToOp } from "./remap";
-import { collectElementIdsFromGroupNode, getOperationElementIds } from "./types";
+import {
+  collectElementIdsFromGroupNode,
+  getOperationElementIds,
+  isMovementOp,
+} from "./types";
 
 import type { SceneSnapshot } from "./applyOps";
 import type { DroppedAlignment } from "./placement";
@@ -122,23 +124,22 @@ export const replayActiveOps = (
   const conflictMap = new Map<string, PendingConflict>();
   const dropped: DroppedAlignment[] = [];
 
-  // Elements any walked moment touches — active OR skipped. These are
+  // Elements the log, or an earlier replay of it, ever changed. These are
   // the only ones whose state can differ from the store's snapshot, so
   // they're the only ones that need a version bump at commit time (see
-  // the stamping pass below). Collected across every moment in range,
-  // skipped ones included: skipping a moment reverts elements that no
-  // active op re-writes, and those still need to dominate the snapshot.
-  const inPlay = new Set<string>();
+  // the stamping pass below). Not just the ones the walked moments write:
+  // a skipped moment, one past the cursor or an undone step reverts
+  // elements that no op here re-writes, and those still need to dominate
+  // the snapshot.
+  const inPlay = new Set(log.getTouchedElementIds());
+  // Elements a placement moved to their stand-in, whose later moves and
+  // resizes apply as changes so they don't take it back (`applyOpToScene`).
+  const displaced = new Set<string>();
 
   // Walk oldest-first (high array index → low). Stop after applying
   // the cursor's moment.
   for (let i = moments.length - 1; i >= cursorIdx; i--) {
     const moment = moments[i];
-    for (const op of moment.operations) {
-      for (const id of getOperationElementIds(op)) {
-        inPlay.add(id);
-      }
-    }
     if (inactive.has(moment.id)) {
       // Moment is deactivated wholesale; nothing to apply, no
       // conflicts to record at this level — its ops simply didn't
@@ -154,12 +155,16 @@ export const replayActiveOps = (
       conflictMap,
       dropped,
       inPlay,
+      displaced,
     );
   }
 
   for (const id of syncBoundElements(snapshot)) {
     inPlay.add(id);
   }
+
+  // what this replay stamps, the next has to out-version
+  log.addTouchedElementIds(inPlay);
 
   // Stamp the in-play elements with a version that dominates the store's
   // snapshot so the commit is adopted wholesale despite the store's
@@ -266,6 +271,7 @@ const applyMomentTracked = (
   conflictMap: Map<string, PendingConflict>,
   dropped: DroppedAlignment[],
   inPlay: Set<string>,
+  displaced: Set<string>,
 ): void => {
   // The scene as the Moment found it, which its alignment followers are
   // solved against once its ops have run (`followAlignments.ts`), and the
@@ -293,6 +299,12 @@ const applyMomentTracked = (
     let finalOp = resolveLiveGroupMembers(remap.op, snapshot);
 
     const missing = enumerateMissingReferents(finalOp, snapshot);
+    // a movement of something missing is dropped, not asked about: no
+    // stand-in would take it (`isMovementOp`)
+    if (missing.length > 0 && isMovementOp(finalOp)) {
+      skipped.add(op);
+      continue;
+    }
     if (missing.length > 0) {
       for (const ref of missing) {
         recordConflict(op, finalOp, ref, snapshot, conflictMap);
@@ -330,9 +342,9 @@ const applyMomentTracked = (
     }
 
     // A reassigned alignment names a stand-in in links that were true of
-    // the missing element, so the stand-in is moved to where they hold
-    // before they're written (`placement.ts`). Whatever it can't be placed
-    // for is dropped and the rest kept: nothing an alignment asks of a
+    // the missing element, so its new partners are moved to where they hold
+    // against it before they're written (`placement.ts`). Whatever can't be
+    // placed is dropped and the rest kept: nothing an alignment asks of a
     // stand-in stops it being chosen.
     if (op.kind === "alignment" && finalOp.kind === "alignment") {
       const standIns = alignmentStandIns(op, finalOp, remaps, tentative);
@@ -342,6 +354,7 @@ const applyMomentTracked = (
         dropped.push(...placed.dropped);
         for (const id of placed.changed) {
           inPlay.add(id);
+          displaced.add(id);
         }
         // the follow pass after the op only covers the ids it names
         for (const id of followBindings(snapshot, placed.changed)) {
@@ -355,7 +368,12 @@ const applyMomentTracked = (
     // remapped bind needs nothing extra: its recorded geometry ends where
     // the original element was, and the follow pass re-places it on the
     // new one.
-    for (const id of applyOpsToScene([finalOp], snapshot, "forward")) {
+    for (const id of applyOpsToScene(
+      [finalOp],
+      snapshot,
+      "forward",
+      displaced,
+    )) {
       inPlay.add(id);
     }
   }
@@ -508,10 +526,11 @@ const recordConflict = (
  * asked: an element drawn later in the log isn't there yet to stand in,
  * and gets no reason here at all (`PendingConflict.refusals`).
  *
- * Most ops carry over to any kind of element — a move is a
- * displacement, a restyle a set of style values, a rotation an angle.
- * The exceptions are payloads that only describe one kind of geometry.
- * Each reason is phrased to follow the element's name.
+ * Movement ops never get here: one whose referent is missing is dropped
+ * (`isMovementOp`). Most of the rest carry over to any kind of element — a
+ * restyle is a set of style values, a delete is a delete. The exceptions
+ * are payloads that only fit some kinds of element. Each reason is phrased
+ * to follow the element's name.
  */
 const standInRefusal = (
   op: LogOperation,
@@ -524,7 +543,7 @@ const standInRefusal = (
   if (el.isDeleted) {
     return "is deleted at this point in the log";
   }
-  // locked means nothing may change it, a stand-in's placement included
+  // locked means nothing may change it, the links a stand-in takes included
   if (el.locked) {
     return "is locked";
   }
@@ -543,19 +562,6 @@ const standInRefusal = (
         return "is a label; it follows its container";
       }
       return isBindableElement(el) ? null : "can't have an arrow bound to it";
-    case "resize":
-      // Writes width and height alone. That is the whole shape only for
-      // a box: a line's or a freedraw's points, or a text's wrapped
-      // content, would be left disagreeing with its new size.
-      return isLinearElement(el) || isFreeDrawElement(el) || isTextElement(el)
-        ? `is a ${el.type}; a resize only carries over to a box`
-        : null;
-    case "arrow-resize":
-    case "arrow-edit-points":
-      // points are the shape, so only something made of points
-      return isLinearElement(el)
-        ? null
-        : "isn't a line or arrow, so it has no points to take";
     case "alignment":
       // A link is between two boxes' edges; the engine's own rule. Nothing
       // else an alignment asks of a stand-in — where it has to go, what it

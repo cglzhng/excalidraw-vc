@@ -451,12 +451,18 @@ const classifyEntry = (
       const scaleX = fromW === 0 ? 1 : toW / fromW;
       const scaleY = fromH === 0 ? 1 : toH / fromH;
 
+      // an axis the entry doesn't carry didn't change
+      const coord = (side: LogPropertyMap, key: "x" | "y") =>
+        (key in side ? side[key] : current[key]) as number;
+
       return {
         kind: "resize",
         elementId: entry.elementId,
         elementType: current.type,
         from: { width: fromW, height: fromH },
         to: { width: toW, height: toH },
+        fromPosition: { x: coord(entry.before, "x"), y: coord(entry.before, "y") },
+        toPosition: { x: coord(entry.after, "x"), y: coord(entry.after, "y") },
         scaleX,
         scaleY,
         // The resize anchor (un-moved point) exists in world space

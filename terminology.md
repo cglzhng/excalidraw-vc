@@ -44,7 +44,7 @@ The in-memory history of everything that has happened to the scene, newest-first
 (`versionLog/VersionLog.ts`). It subscribes to the store's durable increments, classifies each into semantic operations, and exposes them to the sidebar panel. 
 
 ### Moment
-One atomic entry in the log — the unit the user thinks of as "a single change." (We deliberately avoid Excalidraw's word "increment" here: our moment is a user-facing wrapper, not the same thing.) Corresponds to one Excalidraw `DurableIncrement` (one store commit) and is stored as a `LogMoment`: an id, a timestamp, the list
+One atomic entry in the log — the unit the user thinks of as "a single change." (We deliberately avoid Excalidraw's word "increment" here: our moment is a user-facing wrapper, not the same thing.) Corresponds to one Excalidraw `DurableIncrement` (one store commit) — or to a run of them, when each only moves what the one before it moved, since consecutive moves of the same thing are combined (`versionLog/combineMoves.ts`) — and is stored as a `LogMoment`: an id, a timestamp, the list
 of `operations` derived from it, and the raw `delta` it came from. A single moment can hold many operations (a multi-select drag, a paste, a group move).
 
 ### Operation (op)
@@ -179,12 +179,13 @@ session is applied;
 read by replay before each referent check (`remap.ts`).
 
 ### Placement
-Moving a stand-in to where the alignment it has taken over holds, since
-a link is only true of edges that coincide. Runs at replay, just before
-a remapped `alignment` op writes its links, and is derived from the
-remap each time, so nothing is stored. The stand-in's new partners are
-held still and the alignment solver carries along whatever is coupled to
-the stand-in. Where it can't get to every link, the alignments it can't
+Moving a stand-in's new partners to where the alignment it has taken over
+holds, since a link is only true of edges that coincide. Runs at replay,
+just before a remapped `alignment` op writes its links, and is derived
+from the remap each time, so nothing is stored. The stand-in is held
+still — it never takes the missing element's movement — and the alignment
+solver carries along whatever is coupled to the partners. Where it can't
+get to every link, the alignments it can't
 hold alongside the ones kept before them are dropped, each with the
 reason, and the rest written (`versionLog/placement.ts`). Replay also uses
 the solver to derive alignment followers (`versionLog/followAlignments.ts`).

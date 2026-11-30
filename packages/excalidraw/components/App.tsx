@@ -327,7 +327,7 @@ import {
   getElementRenderOffsets,
 } from "../renderOverrides";
 import { History } from "../history";
-import { VersionLog } from "../versionLog/VersionLog";
+import { type UndoneChange, VersionLog } from "../versionLog/VersionLog";
 import { findBrokenAlignments } from "../versionLog/brokenAlignments";
 import { replayActiveOps } from "../versionLog/replay";
 import {
@@ -5156,29 +5156,40 @@ class App extends React.Component<AppProps, AppState> {
   /**
    * Undo and redo as skips in the version log, rather than Excalidraw's
    * own history: a change made outside the log would be lost on the
-   * next replay. Same path as a toggle, conflict resolution included.
+   * next replay. Same path as a toggle, conflict resolution included,
+   * except for the steps of a combined move (`replayUndoRedo`).
    */
   public undoVersionLogMoment = (): boolean => {
     if (this.state.versionLogResolution) {
       return false;
     }
-    const momentId = this.versionLog.undo();
-    if (momentId == null) {
-      return false;
-    }
-    this.runReplayAfterToggle(momentId);
-    return true;
+    return this.replayUndoRedo(this.versionLog.undo());
   };
 
   public redoVersionLogMoment = (): boolean => {
     if (this.state.versionLogResolution) {
       return false;
     }
-    const momentId = this.versionLog.redo();
-    if (momentId == null) {
+    return this.replayUndoRedo(this.versionLog.redo());
+  };
+
+  /**
+   * Show what an undo or redo did. A whole moment is a toggle. A step only
+   * changes how far a move went, so it can't cost an op its referent, and
+   * is committed without asking.
+   */
+  private replayUndoRedo = (change: UndoneChange | null): boolean => {
+    if (change == null) {
       return false;
     }
-    this.runReplayAfterToggle(momentId);
+    if (change.kind === "moment") {
+      this.runReplayAfterToggle(change.momentId);
+      return true;
+    }
+    const replay = replayActiveOps(this.versionLog);
+    if (replay != null) {
+      this.commitReplay(replay);
+    }
     return true;
   };
 

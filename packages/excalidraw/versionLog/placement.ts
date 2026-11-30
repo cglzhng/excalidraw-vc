@@ -1,17 +1,17 @@
 /**
- * Where a stand-in has to be for the alignment links it is handed.
+ * Where a stand-in's new partners have to be for the alignment links it is
+ * handed.
  *
  * A reassigned `alignment` op names the stand-in in links that were true of
  * the missing element: its edge sat on its partner's, or it sat in an evenly
- * spaced run. The stand-in is somewhere else, so before those links are
- * written it has to be moved to where they hold (`ALIGNMENT_REASSIGN_PLAN.md`).
- * Two steps:
+ * spaced run. The stand-in stays where its own history put it, so before
+ * those links are written its new partners are moved to where they hold
+ * (`ALIGNMENT_REASSIGN_PLAN.md`). Two steps:
  *
- * - `getPlacementTarget` works out *where*: per axis, how far each of the
- *   stand-in's two edges travels. Every other element is taken where it
- *   stands — the partners are what the stand-in is measured against.
+ * - `getPlacementTarget` works out *where*: per axis, how far each partner's
+ *   two edges travel, measured off the stand-in.
  * - `solvePlacement` works out what getting there does to everything coupled
- *   to the stand-in, with the partners held still, and `writePlacement`
+ *   to the partners, with the stand-in held still, and `writePlacement`
  *   writes it.
  */
 
@@ -23,7 +23,6 @@ import {
   getGroupMembers,
   isAlignmentAnchor,
   isBoundToContainer,
-  isTextElement,
   MIN_ALIGNED_SIZE,
   solveAlignmentResponse,
   spreadAcrossGroups,
@@ -47,13 +46,10 @@ type AlignmentOp = Extract<LogOperation, { kind: "alignment" }>;
 export type PlacementTarget =
   | {
       readonly status: "place";
-      /** how far the stand-in's edges travel on each axis; `null` for an
-       * axis none of its new links is on */
-      readonly x: EdgeDelta | null;
-      readonly y: EdgeDelta | null;
-      /** the partners the target was measured from, which have to stay put
-       * for it to hold */
-      readonly held: ReadonlySet<string>;
+      /** per axis, how far each new partner's edges travel; one already
+       * where its links want it travels zero, and has to stay put */
+      readonly x: ReadonlyMap<string, EdgeDelta>;
+      readonly y: ReadonlyMap<string, EdgeDelta>;
     }
   | {
       readonly status: "refused";
@@ -72,12 +68,6 @@ const EPSILON = 1e-6;
 /** How far apart two edges, or a chain's gaps, may be and still count as
  * equal — the tolerance alignment detection locks at. */
 export const ALIGNMENT_HOLD_TOLERANCE = 1;
-
-/** Why alignment can't stretch `el`, phrased to follow its name. */
-export const rigidRefusal = (el: ExcalidrawElement) =>
-  isTextElement(el)
-    ? "is text, which alignment can't resize to fit"
-    : "is rotated, which alignment can't resize to fit";
 
 /**
  * An alignment a stand-in was handed but couldn't be placed for, so the
@@ -152,8 +142,9 @@ const addedLinks = (op: AlignmentOp, ownerId: string): readonly Link[] => {
 };
 
 /**
- * Where `standInId` has to be for the links `op` adds to hold, measured on
- * `snapshot` before any of them is written.
+ * Where the stand-in's new partners have to be for the links `op` adds to
+ * hold, measured off `standInId` on `snapshot` before any of them is
+ * written.
  *
  * Only links the op *adds* ask anything: one it leaves in place was placed
  * by the op that added it, and an unlock adds nothing at all. A partner that
@@ -172,7 +163,7 @@ export const getPlacementTarget = (
   };
   const standIn = live(standInId);
   if (!standIn) {
-    return { status: "place", x: null, y: null, held: new Set() };
+    return { status: "place", x: new Map(), y: new Map() };
   }
 
   const rangeOf = (el: ExcalidrawElement, axis: Axis) => {
@@ -180,8 +171,16 @@ export const getPlacementTarget = (
     return (axis === "x" ? [minX, maxX] : [minY, maxY]) as [number, number];
   };
 
-  const equations: Record<Axis, Equation[]> = { x: [], y: [] };
-  const held = new Set<string>();
+  // per axis, what each partner's edges have to satisfy
+  const equations: Record<Axis, Map<string, Equation[]>> = {
+    x: new Map(),
+    y: new Map(),
+  };
+  const require = (axis: Axis, id: string, eq: Equation) => {
+    const list = equations[axis].get(id) ?? [];
+    list.push(eq);
+    equations[axis].set(id, list);
+  };
   const chainsSeen = new Set<string>();
 
   for (const ownerId of op.elementIds) {
@@ -193,14 +192,14 @@ export const getPlacementTarget = (
           continue;
         }
         chainsSeen.add(key);
+        const axis = link.axis;
         const refusal = chainEquations(
           link.ids,
-          link.axis,
+          axis,
           standIn,
           live,
           rangeOf,
-          equations[link.axis],
-          held,
+          (id, eq) => require(axis, id, eq),
         );
         if (refusal) {
           return { status: "refused", reason: refusal };
@@ -227,42 +226,45 @@ export const getPlacementTarget = (
       if (!partner) {
         continue;
       }
-      held.add(partner.id);
-      equations[link.axis].push(
+      require(
+        link.axis,
+        partner.id,
         edgeAt(
-          rangeOf(standIn, link.axis),
-          standInEdge,
-          coordOf(rangeOf(partner, link.axis), partnerEdge),
+          rangeOf(partner, link.axis),
+          partnerEdge,
+          coordOf(rangeOf(standIn, link.axis), standInEdge),
         ),
       );
     }
   }
 
-  const deltas: Record<Axis, EdgeDelta | null> = { x: null, y: null };
+  const moves: Record<Axis, Map<string, EdgeDelta>> = {
+    x: new Map(),
+    y: new Map(),
+  };
   for (const axis of ["x", "y"] as const) {
-    const solved = solveAxis(
-      equations[axis],
-      rangeOf(standIn, axis),
-      standIn,
-    );
-    if (typeof solved === "string") {
-      return { status: "refused", reason: solved };
+    for (const [id, eqs] of equations[axis]) {
+      const partner = live(id)!;
+      const solved = solveAxis(eqs, rangeOf(partner, axis), partner);
+      if (typeof solved === "string") {
+        return { status: "refused", reason: solved };
+      }
+      moves[axis].set(id, solved);
     }
-    deltas[axis] = solved;
   }
-  return { status: "place", x: deltas.x, y: deltas.y, held };
+  return { status: "place", x: moves.x, y: moves.y };
 };
 
 /**
- * The equations a gap chain puts on the stand-in, appended to `out`, or why
- * it can't join the chain at all.
+ * The equations a gap chain puts on its members other than the stand-in,
+ * handed to `require`, or why the stand-in can't join the chain at all.
  *
  * The chain's common gap comes from the gaps the stand-in isn't part of,
- * where there are any. An end member then sits one gap beyond its neighbour;
- * an interior member sits one gap inside each neighbour, which fixes its
- * width as well as its place. A three-member chain with the stand-in in the
- * middle has no other gap to go by, so the stand-in only has to be centred
- * between its neighbours.
+ * where there are any. The members on each side of the stand-in move as one
+ * block, their own gaps already equal, to sit one gap from it. A
+ * three-member chain with the stand-in in the middle has no other gap to go
+ * by, so its two neighbours share the difference between theirs — pushed
+ * apart, if the stand-in is wider than the space between them.
  */
 const chainEquations = (
   ids: readonly string[],
@@ -270,8 +272,7 @@ const chainEquations = (
   standIn: ExcalidrawElement,
   live: (id: string) => ExcalidrawElement | null,
   rangeOf: (el: ExcalidrawElement, axis: Axis) => [number, number],
-  out: Equation[],
-  held: Set<string>,
+  require: (id: string, eq: Equation) => void,
 ): string | null => {
   const at = ids.indexOf(standIn.id);
   const members = ids.map(live);
@@ -291,52 +292,44 @@ const chainEquations = (
   if (otherGaps.some((gap) => Math.abs(gap - otherGaps[0]) > ALIGNMENT_HOLD_TOLERANCE)) {
     return `would join ${chainName}, whose other gaps aren't equal`;
   }
-  for (let i = 0; i < ids.length; i++) {
-    if (i !== at) {
-      held.add(ids[i]);
-    }
-  }
 
   const own = ranges[at];
-  if (otherGaps.length === 0) {
-    // the middle of three: centred between its neighbours
-    const before = ranges[at - 1];
-    const after = ranges[at + 1];
-    if (after[0] - before[1] < own[1] - own[0]) {
-      const [left, right] = [members[at - 1]!, members[at + 1]!].map(nameOf);
-      return `is too wide to fit between ${left} and ${right}`;
+  const gap =
+    otherGaps.length > 0
+      ? otherGaps[0]
+      : Math.max(
+          0,
+          (own[0] - ranges[at - 1][1] + (ranges[at + 1][0] - own[1])) / 2,
+        );
+  const shift = (from: number, to: number, by: number) => {
+    for (let i = from; i < to; i++) {
+      require(ids[i], { a: 1, b: 0, c: by });
+      require(ids[i], { a: 0, b: 1, c: by });
     }
-    out.push(edgeAt(own, "center", (before[1] + after[0]) / 2));
-    return null;
-  }
-
-  const gap = otherGaps[0];
+  };
   if (at > 0) {
-    out.push(edgeAt(own, "min", ranges[at - 1][1] + gap));
+    shift(0, at, own[0] - gap - ranges[at - 1][1]);
   }
   if (at < ids.length - 1) {
-    out.push(edgeAt(own, "max", ranges[at + 1][0] - gap));
+    shift(at + 1, ids.length, own[1] + gap - ranges[at + 1][0]);
   }
   return null;
 };
 
 /**
- * The displacement of the stand-in's two edges that meets every equation on
- * one axis, or why there is none.
+ * The displacement of a partner's two edges that meets every equation on
+ * one axis, or why there is none, phrased to follow the stand-in's name.
  *
  * Two unknowns, so at most two equations are independent: one leaves the
- * stand-in free to keep its size, and it does (a translation); two fix both
+ * partner free to keep its size, and it does (a translation); two fix both
  * edges, which may mean a stretch. Every equation is then checked against
  * the answer, since any beyond those two has to agree with them.
  */
 const solveAxis = (
   equations: readonly Equation[],
   range: readonly [number, number],
-  standIn: ExcalidrawElement,
-): EdgeDelta | string | null => {
-  if (equations.length === 0) {
-    return null;
-  }
+  partner: ExcalidrawElement,
+): EdgeDelta | string => {
   const first = equations[0];
   const second = equations.find(
     (eq) => Math.abs(first.a * eq.b - first.b * eq.a) > EPSILON,
@@ -361,18 +354,20 @@ const solveAxis = (
         EPSILON * (1 + Math.abs(eq.c)),
     )
   ) {
-    return "can't meet all of its new alignments at once";
+    return `would have to put ${nameOf(partner)} in two places at once`;
   }
   if (
     Math.abs(delta.max - delta.min) > EPSILON &&
-    !canAlignmentStretch(standIn)
+    !canAlignmentStretch(partner)
   ) {
-    return rigidRefusal(standIn);
+    return `would have to resize ${nameOf(partner)}, which alignment keeps rigid`;
   }
   if (range[1] + delta.max - (range[0] + delta.min) < MIN_ALIGNED_SIZE) {
-    return "would have to shrink to nothing to fit";
+    return `would have to squash ${nameOf(partner)} to nothing`;
   }
-  return delta;
+  // float noise left in place would seed a tiny move rather than a hold
+  const clean = (v: number) => (Math.abs(v) < EPSILON ? 0 : v);
+  return { min: clean(delta.min), max: clean(delta.max) };
 };
 
 // ---------------------------------------------------------------------
@@ -393,25 +388,27 @@ const isZero = (delta: EdgeDelta) =>
   Math.abs(delta.min) < EPSILON && Math.abs(delta.max) < EPSILON;
 
 /**
- * What moving the stand-in to `target` does to everything coupled to it,
- * or why it can't be done. Writes nothing, so the same call answers
- * `standInRefusal` before a choice and the replay after one.
+ * What moving the stand-in's partners to `target` does to everything coupled
+ * to them, or why it can't be done. Writes nothing, so a refusal costs only
+ * the alignment it was asked for (`placeStandInsDropping`).
  *
- * Per axis, one solve: the stand-in driven by its target, every partner it
- * was measured from driven by zero. The solver reads a zero seed as an
+ * Per axis, one solve: every partner driven by its target, the stand-in and
+ * the rest of `held` driven by zero. The solver reads a zero seed as an
  * *offer* — the edge a resize handle holds still — and declines it rather
- * than refuse the gesture, so holding the partners is checked on the answer
- * instead: the stand-in has to land exactly on its target and every partner
- * has to stay put, or the links written next wouldn't hold. What made the
- * solver let go is its `releasedBy`.
+ * than refuse the gesture, so holding them is checked on the answer instead:
+ * every partner has to land exactly on its target and everything held has to
+ * stay put, or the links written next wouldn't hold. What made the solver
+ * let go is its `releasedBy`.
  *
  * The solve is asked before the op's links exist. Its rows only say "these
  * edges move together", which can't close a gap of a given size; holding
- * the partners while the stand-in travels is what closes it.
+ * the stand-in while the partners travel is what closes it.
  */
 export const solvePlacement = (
   target: Extract<PlacementTarget, { status: "place" }>,
   standInId: string,
+  /** the stand-in, and those placed before it in the same op */
+  held: ReadonlySet<string>,
   snapshot: SceneSnapshot,
 ): PlacementSolution => {
   // the solve and the group spread read every element they're handed
@@ -432,21 +429,40 @@ export const solvePlacement = (
     return el ? nameOf(el) : id;
   };
   const groupMembers = getGroupMembers(live);
+  const list = (ids: Iterable<string>) =>
+    [...new Set(ids)].map(nameOfId).join(", ");
+  const STILL: EdgeDelta = { min: 0, max: 0 };
 
   for (const axis of ["x", "y"] as const) {
-    const seed = target[axis];
-    if (!seed || isZero(seed)) {
+    const moving = [...target[axis]].filter(([, delta]) => !isZero(delta));
+    if (moving.length === 0) {
       continue;
     }
+    const placedAlready = moving.find(([id]) => held.has(id));
+    if (placedAlready) {
+      return refused(
+        `would have to move ${nameOfId(placedAlready[0])}, which stands in too`,
+      );
+    }
     // A driver isn't held by its own anchor flag — its displacement *is*
-    // the gesture — so an anchored stand-in has to be caught here.
-    if (isAlignmentAnchor(standIn)) {
-      return refused("is anchored");
+    // the gesture — so an anchored partner has to be caught here.
+    const anchored = moving
+      .filter(([id]) => isAlignmentAnchor(live.get(id)))
+      .map(([id]) => id);
+    if (anchored.length > 0) {
+      return refused(
+        `would have to move ${list(anchored)}, which ${
+          anchored.length === 1 ? "is" : "are"
+        } anchored`,
+      );
     }
 
-    const seeds = new Map<string, EdgeDelta>([[standInId, seed]]);
-    for (const id of target.held) {
-      seeds.set(id, { min: 0, max: 0 });
+    const seeds = new Map<string, EdgeDelta>();
+    for (const id of held) {
+      seeds.set(id, STILL);
+    }
+    for (const [id, delta] of target[axis]) {
+      seeds.set(id, delta);
     }
     const response = solveAlignmentResponse(
       alignmentDriverFromEdgeDeltas(seeds),
@@ -454,18 +470,16 @@ export const solvePlacement = (
       live,
     );
     if (!response.feasible) {
-      return refused(blame(response.refusedBy, standInId, target.held, nameOfId));
+      return refused(blame(response.refusedBy, standInId, nameOfId));
     }
     const deltas = applyAlignmentResponse(response, [1]);
-    const STILL = { min: 0, max: 0 };
-    const own = deltas.get(standInId) ?? STILL;
     if (
-      !isZero({ min: own.min - seed.min, max: own.max - seed.max }) ||
-      [...target.held].some((id) => !isZero(deltas.get(id) ?? STILL))
+      [...seeds].some(([id, seed]) => {
+        const got = deltas.get(id) ?? STILL;
+        return !isZero({ min: got.min - seed.min, max: got.max - seed.max });
+      })
     ) {
-      return refused(
-        blame(response.releasedBy, standInId, target.held, nameOfId),
-      );
+      return refused(blame(response.releasedBy, standInId, nameOfId));
     }
 
     const position = new Map<string, number>();
@@ -487,9 +501,16 @@ export const solvePlacement = (
       groupMembers,
       (id) => isAlignmentAnchor(live.get(id)) || isBoundToContainer(live.get(id)!),
     );
-    const carried = [...target.held].find((id) => position.has(id));
+    // the stand-ins, and any partner already where its links want it
+    const carried = [...seeds].find(
+      ([id, seed]) => isZero(seed) && position.has(id),
+    )?.[0];
     if (carried) {
-      return refused(`would carry ${nameOfId(carried)} along with its group`);
+      return refused(
+        carried === standInId
+          ? "is grouped with an element that would have to move"
+          : `would have to move ${nameOfId(carried)}, which is grouped with an element that moves`,
+      );
     }
 
     const clash = checkGeometry(axis, position, size, live, nameOfId);
@@ -513,14 +534,14 @@ export const solvePlacement = (
 };
 
 /**
- * Why the solve couldn't place the stand-in, from the constraints it names:
- * an anchor in the way, a partner it is already tied to some other way, or
- * an element alignment won't resize. Phrased to follow the stand-in's name.
+ * Why the solve couldn't move the partners, from the constraints it names:
+ * an anchor in the way, a partner the stand-in is already tied to some other
+ * way, partners tied to each other, or an element alignment won't resize.
+ * Phrased to follow the stand-in's name.
  */
 const blame = (
   refs: readonly ConstraintRef[],
   standInId: string,
-  held: ReadonlySet<string>,
   nameOfId: (id: string) => string,
 ): string => {
   const list = (ids: Iterable<string>) => [...new Set(ids)].map(nameOfId).join(", ");
@@ -532,11 +553,15 @@ const blame = (
       new Set(anchors).size === 1 ? "is" : "are"
     } anchored`;
   }
-  const partners = refs.flatMap((ref) =>
-    ref.kind === "driver" && held.has(ref.elementId) ? [ref.elementId] : [],
+  const drivers = refs.flatMap((ref) =>
+    ref.kind === "driver" ? [ref.elementId] : [],
   );
-  if (partners.length > 0) {
-    return `is already aligned with ${list(partners)} another way`;
+  const others = drivers.filter((id) => id !== standInId);
+  if (drivers.includes(standInId) && others.length > 0) {
+    return `is already aligned with ${list(others)} another way`;
+  }
+  if (others.length > 0) {
+    return `would have to move ${list(others)} in ways their own alignments don't allow`;
   }
   const rigid = refs.flatMap((ref) =>
     ref.kind === "rigid" ? [ref.elementId] : [],
@@ -544,7 +569,7 @@ const blame = (
   if (rigid.length > 0) {
     return `would have to resize ${list(rigid)}, which alignment keeps rigid`;
   }
-  return "can't get there without breaking an alignment";
+  return "can't be lined up without breaking an alignment";
 };
 
 /**
@@ -637,10 +662,11 @@ export const alignmentReferences = (op: AlignmentOp): Set<string> => {
  * Place every stand-in in `standInIds` for `op`, one after another, or say
  * why one can't be.
  *
- * In turn rather than together: a second stand-in is measured against the
- * scene the first one's placement left, and if the two are linked to each
- * other, the first is among the partners the second is held against. All or
- * nothing — the placements run on a copy, so a refusal halfway leaves
+ * In turn rather than together: a second stand-in's partners are measured
+ * against the scene the first one's placement left, with the first held as
+ * still as the second — so if the two are linked to each other, the first
+ * pass moves the second to the first, and the second finds it in place. All
+ * or nothing — the placements run on a copy, so a refusal halfway leaves
  * `snapshot` as it was, and only with `commit` does a success reach it. The
  * returned ids are what changed, for the caller to re-place the arrows bound
  * to them.
@@ -660,12 +686,14 @@ export const placeStandIns = (
     } => {
   const trial: SceneSnapshot = new Map(snapshot);
   const changed = new Set<string>();
+  const held = new Set<string>();
   for (const standInId of standInIds) {
+    held.add(standInId);
     const target = getPlacementTarget(op, standInId, trial);
     if (target.status === "refused") {
       return { ...target, standInId };
     }
-    const solution = solvePlacement(target, standInId, trial);
+    const solution = solvePlacement(target, standInId, held, trial);
     if (solution.status === "refused") {
       return { ...solution, standInId };
     }

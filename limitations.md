@@ -207,6 +207,13 @@ has its label moved by how far the container's centre went. Live, a
 container the solve stretched refits its label; replay keeps the label's
 recorded size and font.
 
+**An undone step of a combined move can't be restored after the next change.**
+An undone Moment stays in the log, skipped, and can be restored at any time.
+Consecutive moves share one Moment, though, so undoing one of them only
+shortens it, and the rest is held by the redo stack alone — which the next
+change clears. Deliberate: keeping them would put the separate moves back in
+the log.
+
 **Broken alignments are only reported during a resolution session.** While one
 is open, the bar counts the hard links and gap chains that no longer hold and
 the canvas flashes them (`findBrokenAlignments`). A skip that strands nothing

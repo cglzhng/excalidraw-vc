@@ -24,7 +24,7 @@ import type {
 } from "@excalidraw/element/types";
 
 import { alignmentLinkKey } from "./applyOps";
-import { getOperationElementIds } from "./types";
+import { getOperationElementIds, isMovementOp } from "./types";
 
 import type { ConsequentOp, LogOperation, Remap } from "./types";
 
@@ -34,10 +34,10 @@ export type RemapResult =
 
 /**
  * Rewrite an op against the current remap map. Element-keyed ops have
- * their `elementId` replaced; group-keyed ops (`move-group`,
- * `resize-group`, `rotate-group`) have their `groupId` replaced; an
- * `ungroup` whose target group has been remapped switches to the
- * remapped group too. `alignment` rewrites both its members and the
+ * their `elementId` replaced; an `ungroup` whose target group has been
+ * remapped switches to the remapped group. Movement ops (`isMovementOp`)
+ * are skipped instead, whatever the remap says: the geometry was the
+ * missing referent's. `alignment` rewrites both its members and the
  * partner ids inside its links, dropping (rather than skipping the whole
  * op) any referent the user chose to skip. `arrow-bind` and
  * `arrow-move-binding` rewrite the arrow and the element each end is
@@ -56,10 +56,11 @@ export const applyRemapsToOp = (
 
 /**
  * Hand an op's followers to their stand-ins. A follower whose referent is
- * skipped is dropped alone, since the op that caused it still happened. So
- * is one whose stand-in the op already moves, which would otherwise travel
- * twice. Replay derives alignment followers instead of replaying them
- * (`followAlignments.ts`), so what this reaches there is bound arrows.
+ * skipped, or that is a movement, is dropped alone, since the op that
+ * caused it still happened. So is one whose stand-in the op already moves,
+ * which would otherwise travel twice. Replay derives alignment followers
+ * instead of replaying them (`followAlignments.ts`), so what this reaches
+ * there is bound arrows.
  */
 export const remapConsequents = (
   op: LogOperation,
@@ -123,19 +124,13 @@ const remapOwnReferents = (
       if (!remap || remap.kind !== "element") {
         return { status: "ok", op };
       }
-      if (remap.to == null) {
+      if (remap.to == null || isMovementOp(op)) {
         return { status: "skip" };
       }
       if (op.kind === "raw") {
         return {
           status: "ok",
           op: { ...op, entry: { ...op.entry, elementId: remap.to } },
-        };
-      }
-      if (op.kind === "resize") {
-        return {
-          status: "ok",
-          op: { ...op, elementId: remap.to, onStandIn: true },
         };
       }
       return { status: "ok", op: { ...op, elementId: remap.to } };
@@ -218,17 +213,11 @@ const remapOwnReferents = (
     case "move-group":
     case "resize-group":
     case "rotate-group": {
+      // movement, so never handed to another group (`isMovementOp`)
       const remap = remaps.get(op.groupId);
-      if (!remap || remap.kind !== "group") {
-        return { status: "ok", op };
-      }
-      if (remap.to == null) {
-        return { status: "skip" };
-      }
-      // We rewrite the gid; the live elementIds for the new group are
-      // resolved by the replay engine at apply time (it consults the
-      // current snapshot rather than trusting the captured list).
-      return { status: "ok", op: { ...op, groupId: remap.to } };
+      return remap?.kind === "group"
+        ? { status: "skip" }
+        : { status: "ok", op };
     }
 
     case "ungroup": {

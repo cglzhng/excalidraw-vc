@@ -148,10 +148,9 @@ export type LogOperation =
       elementId: string;
       elementType?: string;
       /**
-       * Absolute element positions before / after the move. Carried
-       * alongside `dx` / `dy` so the dependency analyzer (and a future
-       * selective-undo replay) can detect when the baseline state
-       * doesn't match what this op expected.
+       * Absolute element positions before / after the move — what replay
+       * writes. `dx` / `dy` is the displacement, which a follower is moved
+       * by instead (`applyOpToScene`).
        */
       from: { x: number; y: number };
       to: { x: number; y: number };
@@ -178,8 +177,8 @@ export type LogOperation =
       /**
        * Absolute starting position of each member, keyed by element id.
        * Each value is the element's `(x, y)` at the moment the move
-       * fired. Used for soft-conflict detection (and eventually for
-       * selective-undo replay).
+       * fired. Replay writes these; a member not in them moves by
+       * `dx` / `dy`.
        */
       fromPositions: Record<string, { x: number; y: number }>;
       /** Absolute ending positions, same shape as `fromPositions`. */
@@ -196,6 +195,10 @@ export type LogOperation =
       /** Absolute element dimensions from the entry. */
       from: { width: number; height: number };
       to: { width: number; height: number };
+      /** Absolute element positions before / after — with the sizes, what
+       * replay writes. */
+      fromPosition: { x: number; y: number };
+      toPosition: { x: number; y: number };
       /** Per-axis scale factor derived from the change matrix. */
       scaleX: number;
       scaleY: number;
@@ -207,11 +210,6 @@ export type LogOperation =
        */
       center: readonly [number, number] | null;
       transform: TransformMatrix;
-      /**
-       * Set by a remap: `from` / `to` are the sizes of the element this
-       * replaced, so the stand-in scales by `scaleX` / `scaleY` instead.
-       */
-      onStandIn?: boolean;
       consequentOps?: ConsequentOp[];
     }
   | {
@@ -474,6 +472,27 @@ export type ConsequentOp = LogOperation & {
   consequenceReason?: ConsequenceReason;
 };
 
+const MOVEMENT_KINDS: ReadonlySet<LogOperation["kind"]> = new Set([
+  "move",
+  "move-group",
+  "resize",
+  "resize-group",
+  "rotate",
+  "rotate-group",
+  "arrow-edit-points",
+  "arrow-resize",
+  "arrow-rotate",
+]);
+
+/**
+ * An op that only changes where something is or what shape it has. One
+ * whose referent is missing is dropped rather than raising a conflict, and
+ * none is handed to a stand-in: the geometry belonged to the missing
+ * element, so the stand-in stays where its own history put it.
+ */
+export const isMovementOp = (op: LogOperation): boolean =>
+  MOVEMENT_KINDS.has(op.kind);
+
 export const getOperationElementIds = (op: LogOperation): string[] => {
   switch (op.kind) {
     case "create":
@@ -648,7 +667,18 @@ export interface LogMoment {
   /** Pre-computed tallies — handy for the card header. */
   counts: { create: number; update: number; delete: number };
   /**
-   * The original store delta this moment was derived from.
+   * The unclassified entries `operations` came from, kept so a further move
+   * of the same thing can be combined into this moment (`combineMoves.ts`).
+   */
+  entries: readonly LogEntry[];
+  /**
+   * This moment as it was before the last move was combined into it, under
+   * the same id. Undo steps back to it (`VersionLog.undo`).
+   */
+  previous?: LogMoment;
+  /**
+   * The original store delta this moment was derived from — the latest, for
+   * one that moves were combined into, where `entries` has the whole change.
    * Unused but retained for debugging.
    */
   delta: StoreDelta;

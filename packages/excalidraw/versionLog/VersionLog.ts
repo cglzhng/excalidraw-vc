@@ -1,10 +1,14 @@
 import { Emitter } from "@excalidraw/common";
 
 import type { DurableIncrement } from "@excalidraw/element";
-import type { ExcalidrawElement } from "@excalidraw/element/types";
+import type {
+  ExcalidrawElement,
+  OrderedExcalidrawElement,
+} from "@excalidraw/element/types";
 
 import { applyOpsToScene } from "./applyOps";
 import { classifyEntries } from "./classify";
+import { combineMoveEntries, moveTargets } from "./combineMoves";
 import { getOperationElementIds } from "./types";
 
 import type {
@@ -28,6 +32,15 @@ type DurableIncrementEmitter = Emitter<[DurableIncrement]>;
 export type LogFilter =
   | { focus: LogOperation; ops: Set<LogOperation> }
   | { elementIds: ReadonlySet<string>; ops: Set<LogOperation> };
+
+/**
+ * One thing undo took back, and redo can restore: a whole moment, skipped,
+ * or the last step of one that moves were combined into — `moment` being
+ * the version with that step, and its `previous` the one left in the log.
+ */
+export type UndoneChange =
+  | { kind: "moment"; momentId: string }
+  | { kind: "step"; momentId: string; moment: LogMoment };
 
 /**
  * Minimal scene access the log needs at ingest time. Kept narrow so
@@ -102,17 +115,27 @@ export class VersionLog {
    */
   private inactiveMomentIds: Set<string> = new Set();
   /**
-   * Moments skipped by undo, most recent last — the redo stack. Undo
-   * and redo are linear walks over the log expressed as skips: undo
-   * deactivates the newest active moment at or before the cursor, redo
-   * reactivates the most recently undone one.
+   * What undo has taken back, most recent last — the redo stack. Undo
+   * and redo are linear walks over the log: undo takes back the newest
+   * active moment at or before the cursor, redo restores the most recently
+   * undone one. Taking back is a skip, except that a moment moves were
+   * combined into (`combineMoves.ts`) steps back through them first.
    *
-   * Entries are validated lazily (`pruneUndone`) rather than kept in sync
+   * Entries are validated lazily (`findRedo`) rather than kept in sync
    * with every toggle, so a moment the user reactivated by hand is just
    * passed over. A new moment clears the stack, as a new action clears
-   * any redo stack.
+   * any redo stack — which is also the end of any steps on it, since
+   * nothing else holds them.
    */
-  private undoneMomentIds: string[] = [];
+  private undone: UndoneChange[] = [];
+  /**
+   * Every element the log or a replay of it has ever changed. A replay
+   * stamps all of them, not only the ones its moments name: an element can
+   * drop out of the log — with an undone step or a discarded branch —
+   * while the store still holds it as it was, at a version that outranks
+   * the one the replay would hand back.
+   */
+  private readonly touchedElementIds: Set<string> = new Set();
   /**
    * Scene state captured immediately BEFORE the first moment was
    * ingested. 
@@ -231,55 +254,96 @@ export class VersionLog {
     return null;
   }
 
-  /** The moment redo would restore: the most recently undone one still skipped. */
+  /** The moment redo would restore, in whole or by a step. */
   public getRedoTarget(): string | null {
-    this.pruneUndone();
-    return this.undoneMomentIds[this.undoneMomentIds.length - 1] ?? null;
+    return this.undone[this.findRedo()]?.momentId ?? null;
   }
 
   /**
-   * Skip the undo target and push it onto the redo stack. Returns its
-   * id, or `null` if there was nothing to undo. As with
+   * Take back the undo target — its last combined step, or the moment
+   * itself, by skipping it — and push that onto the redo stack. Returns
+   * what was done, or `null` if there was nothing to undo. As with
    * `toggleMomentActive`, the replay is the caller's responsibility.
    */
-  public undo(): string | null {
-    const id = this.getUndoTarget();
-    if (id == null) {
+  public undo(): UndoneChange | null {
+    const momentId = this.getUndoTarget();
+    const moment = this.moments.find((m) => m.id === momentId);
+    if (!moment) {
       return null;
     }
-    this.pruneUndone();
-    this.undoneMomentIds.push(id);
-    this.inactiveMomentIds.add(id);
+    this.findRedo();
+    const change: UndoneChange = moment.previous
+      ? { kind: "step", momentId: moment.id, moment }
+      : { kind: "moment", momentId: moment.id };
+    this.undone.push(change);
+    if (moment.previous) {
+      this.replaceMoment(moment.previous);
+    } else {
+      this.inactiveMomentIds.add(moment.id);
+    }
     this.onChangeEmitter.trigger();
-    return id;
+    return change;
   }
 
   /**
-   * Restore the redo target. It stays on the stack, now active, and is
-   * pruned on the next look — so a redo whose conflict resolution is cancelled
-   * (which skips the moment again) leaves it there to retry.
+   * Restore the redo target. A whole moment stays on the stack, now active,
+   * and is pruned on the next look — so a redo whose conflict resolution is
+   * cancelled (which skips the moment again) leaves it there to retry. A
+   * step opens no resolution and leaves the stack at once.
    */
-  public redo(): string | null {
-    const id = this.getRedoTarget();
-    if (id == null) {
+  public redo(): UndoneChange | null {
+    const index = this.findRedo();
+    const change = this.undone[index];
+    if (!change) {
       return null;
     }
-    this.inactiveMomentIds.delete(id);
+    if (change.kind === "step") {
+      this.undone.splice(index, 1);
+      this.replaceMoment(change.moment);
+    } else {
+      this.inactiveMomentIds.delete(change.momentId);
+    }
     this.onChangeEmitter.trigger();
-    return id;
+    return change;
   }
 
-  /** Pop redo entries that are active again or have left the log. */
-  private pruneUndone() {
-    while (this.undoneMomentIds.length > 0) {
-      const top = this.undoneMomentIds[this.undoneMomentIds.length - 1];
-      if (
-        this.inactiveMomentIds.has(top) &&
-        this.moments.some((m) => m.id === top)
-      ) {
-        return;
+  /**
+   * The index of the entry redo would restore, or -1, dropping the stale
+   * ones passed on the way: a moment that is active again, or one that has
+   * left the log. A step of a moment skipped by hand is passed over but
+   * kept, since restoring it would change nothing anyone can see.
+   */
+  private findRedo(): number {
+    for (let i = this.undone.length - 1; i >= 0; i--) {
+      const change = this.undone[i];
+      const moment = this.moments.find((m) => m.id === change.momentId);
+      const skipped = this.inactiveMomentIds.has(change.momentId);
+      if (change.kind === "moment") {
+        if (moment && skipped) {
+          return i;
+        }
+        this.undone.splice(i, 1);
+      } else if (!moment) {
+        this.undone.splice(i, 1);
+      } else if (!skipped && moment === change.moment.previous) {
+        return i;
       }
-      this.undoneMomentIds.pop();
+    }
+    return -1;
+  }
+
+  /**
+   * Put `version` in place of the moment with its id. Whatever points at
+   * the old one's ops is re-read or let go of.
+   */
+  private replaceMoment(version: LogMoment) {
+    this.moments = this.moments.map((m) => (m.id === version.id ? version : m));
+    this.dependencyHighlight = null;
+    if (this.filter && "elementIds" in this.filter) {
+      const { elementIds } = this.filter;
+      this.filter = { elementIds, ops: this.opsTouching(elementIds) };
+    } else {
+      this.filter = null;
     }
   }
 
@@ -300,6 +364,18 @@ export class VersionLog {
   public reserveReplayVersion(): number {
     this.highWaterVersion += 1;
     return this.highWaterVersion;
+  }
+
+  /** Every element a replay has to stamp (see the field). */
+  public getTouchedElementIds(): ReadonlySet<string> {
+    return this.touchedElementIds;
+  }
+
+  /** Record what a replay changed: the next one has to stamp it too. */
+  public addTouchedElementIds(ids: Iterable<string>): void {
+    for (const id of ids) {
+      this.touchedElementIds.add(id);
+    }
   }
 
   /** Ops the most recent replay skipped due to missing referents. */
@@ -362,6 +438,10 @@ export class VersionLog {
       this.setFilter(null);
       return;
     }
+    this.setFilter({ elementIds, ops: this.opsTouching(elementIds) });
+  }
+
+  private opsTouching(elementIds: ReadonlySet<string>): Set<LogOperation> {
     const ops = new Set<LogOperation>();
     for (const moment of this.moments) {
       for (const op of moment.operations) {
@@ -370,7 +450,7 @@ export class VersionLog {
         }
       }
     }
-    this.setFilter({ elementIds, ops });
+    return ops;
   }
 
   public getRemaps(): ReadonlyMap<string, Remap> {
@@ -413,7 +493,8 @@ export class VersionLog {
     this.moments = [];
     this.currentMomentId = null;
     this.inactiveMomentIds = new Set();
-    this.undoneMomentIds = [];
+    this.undone = [];
+    this.touchedElementIds.clear();
     this.baselineScene = null;
     this.skippedByReplay = new Set();
     this.remaps = new Map();
@@ -455,7 +536,8 @@ export class VersionLog {
 
   /**
    * On any user action: convert the resulting durable increment from Excalidraw
-   * into a `LogMoment` and prepend it. 
+   * into a `LogMoment` and prepend it, or fold it into the newest one if both
+   * only move the same thing (`combineWithHead`).
    */
   private ingest(increment: DurableIncrement, scene: VersionLogSceneContext) {
     // Debug
@@ -516,6 +598,7 @@ export class VersionLog {
     if (rawEntries.length === 0) {
       return;
     }
+    this.addTouchedElementIds(rawEntries.map((entry) => entry.elementId));
 
     const groupSizeCache: Map<string, number> = new Map();
     for (const el of scene.getAllElements()) {
@@ -544,6 +627,7 @@ export class VersionLog {
       timestamp: Date.now(),
       operations,
       counts,
+      entries: rawEntries,
       // retained for revert / branch — see VERSION_CONTROL_PLAN.md.
       delta: increment.delta,
     };
@@ -589,17 +673,92 @@ export class VersionLog {
       }
     }
 
-    this.moments = [logMoment, ...this.moments];
+    const combined = this.combineWithHead(
+      logMoment,
+      changedElements,
+      groupSizeCache,
+      scene,
+    );
+    if (combined) {
+      this.moments = [combined, ...this.moments.slice(1)];
+    } else {
+      this.moments = [logMoment, ...this.moments];
+    }
     if (this.moments.length > this.maxMoments) {
       this.moments.length = this.maxMoments;
     }
-    this.currentMomentId = logMoment.id;
-    this.undoneMomentIds = [];
+    this.currentMomentId = this.moments[0].id;
+    this.undone = [];
 
     // Clear the filter
     this.filter = null;
 
     this.onChangeEmitter.trigger();
+  }
+
+  /**
+   * The head moment with `next` folded into it, if `next` only moves what
+   * the head moved (`combineMoves.ts`), or `null` if it is a moment of its
+   * own. The combined moment keeps the head's id, and the head itself as
+   * the version undo steps back to.
+   *
+   * A skipped head is never combined with — its move isn't in the scene the
+   * new one started from — and neither is one the last replay had to skip
+   * an op of.
+   */
+  private combineWithHead(
+    next: LogMoment,
+    changedElements: Record<string, OrderedExcalidrawElement>,
+    groupSizeCache: Map<string, number>,
+    scene: VersionLogSceneContext,
+  ): LogMoment | null {
+    const head = this.moments[0];
+    if (
+      !head ||
+      this.inactiveMomentIds.has(head.id) ||
+      head.operations.some((op) => this.skippedByReplay.has(op))
+    ) {
+      return null;
+    }
+    const entries = combineMoveEntries(
+      head,
+      next.entries,
+      next.operations,
+      scene.getElement,
+    );
+    if (!entries) {
+      return null;
+    }
+
+    // a follower only the head's move carried isn't in this increment
+    const elements = { ...changedElements };
+    for (const { elementId } of entries) {
+      const element = elements[elementId] ?? scene.getElement(elementId);
+      if (element) {
+        elements[elementId] = element as OrderedExcalidrawElement;
+      }
+    }
+    const operations = classifyEntries(
+      entries,
+      elements,
+      groupSizeCache,
+      scene.getSelectedElementIds(),
+    );
+    // A move that exactly takes back the one before it leaves its element
+    // unmoved, with any followers that didn't return reading as moves of
+    // their own. The two stay apart rather than saying that.
+    if (moveTargets(operations) !== moveTargets(next.operations)) {
+      return null;
+    }
+    return {
+      id: head.id,
+      timestamp: next.timestamp,
+      operations,
+      counts: { create: 0, update: entries.length, delete: 0 },
+      entries,
+      previous: head,
+      delta: next.delta,
+    };
   }
 
   private makeEntry(

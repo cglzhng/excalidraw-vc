@@ -63,58 +63,59 @@ the apply changes. This is worth doing on its own and should land first.
 
 ### Who moves
 
-**The stand-in.** It is taking over the missing element's role, so it goes to
-where that role is. The surviving partners keep the positions the log recorded,
-which later Moments may depend on.
+**The partners.** The stand-in stays where its own history put it — none of
+the missing element's movement is handed to it (`isMovementOp`) — and the
+partners it takes over move to it.
 
-### Where it goes
+### Where they go
 
-From the op's links that name the stand-in once remapped, one target per link,
-per axis, in terms of the stand-in's two edges (its `EdgeDelta`):
+From the op's links that name the stand-in once remapped, per axis, in terms
+of each partner's two edges (its `EdgeDelta`):
 
-- **Edge link** — the stand-in's `selfEdge` must reach the partner's
-  `otherEdge` (a centre is the mean of the two edges). One equation.
-- **Gap chain** — the gaps either side of the stand-in must equal the chain's
-  common gap: an interior member's centre is fixed between its neighbours, an
-  end member's outer edge is fixed by the next gap in. One equation.
+- **Edge link** — the partner's `otherEdge` must reach the stand-in's
+  `selfEdge` (a centre is the mean of the two edges). One equation on that
+  partner.
+- **Gap chain** — the members on each side of the stand-in move as one block,
+  their own gaps already equal, to sit one common gap from it; the gap comes
+  from the gaps the stand-in isn't part of. As the middle of three there is no
+  such gap, so its neighbours share the difference between theirs (pushed
+  apart if the stand-in is wider than the space between them). Each member
+  gets a translation.
 
-One axis has two unknowns, so:
+Per partner, one axis has two unknowns, so:
 
-- **One equation** → translate (`δmin = δmax`). The solver's
-  move-else-stretch weighting picks this anyway; stating it as the seed is
-  just clearer.
-- **Two independent equations** (left *and* right to partners whose edges are
-  a different width apart) → stretch, unless the stand-in is rigid (rotated,
-  text): then refuse — *"isn't the same width as R2"*.
-- **More, or contradictory** → refuse. Within float tolerance, redundant
-  equations (left, centre and right to one partner of equal width) are fine.
-- **A target that would fold the stand-in through zero width, or reorder a
-  gap chain** → refuse, for the reasons the clamps already stop gestures
-  there.
+- **One equation** → translate (`δmin = δmax`).
+- **Two independent equations** (left *and* right to a stand-in of another
+  width) → stretch, unless the partner is rigid (rotated, text): then drop the
+  alignment — *"would have to resize R2, which alignment keeps rigid"*.
+- **More, or contradictory** → drop. Within float tolerance, redundant
+  equations are fine.
+- **A target that would fold a partner through zero width, or reorder a gap
+  chain** → drop, for the reasons the clamps already stop gestures there.
 
 ### The solve
 
 Per axis, run `solveAlignmentResponse` on the replay's snapshot **before the
 op's links are written**, with a driver from `alignmentDriverFromEdgeDeltas`:
 
-- the stand-in, seeded with its target displacement;
-- every live partner the op's links name, seeded `{ min: 0, max: 0 }` — held.
+- every partner, seeded with its target displacement;
+- the stand-in (and any stand-in placed before it in the same op), seeded
+  `{ min: 0, max: 0 }` — held.
 
 Then write the deltas, spread across groups as a drag does
 (`spreadAcrossGroups`), and only then write the links.
 
 The links can't be in the scene during the solve: the solver's rows are
 homogeneous in the displacements, so a link row says "these edges move
-together" — it can't say "close this gap of 40". Holding the partners is what
-makes the gap close at the stand-in's end.
+together" — it can't say "close this gap of 40". Holding the stand-in is what
+makes the gap close at the partners' end.
 
-Holding them is a hard demand. If a partner is already coupled to the
-stand-in some other way (they share a chain, or a third element links both),
-moving one moves the other, and the solve refuses — *"is already aligned with
-R2 another way"*, from `refusedBy`. An anchor among the stand-in's existing
-partners refuses the same way, named. Making the hold an *offer*, declined
-when it contradicts, as a resize offers its held edge, is the obvious next step
-if this refuses too often; not worth it before seeing that.
+A zero seed is an offer the solver may decline, so the hold is checked on the
+answer. If a partner is already coupled to the stand-in some other way,
+moving one moves the other, and the alignment is dropped — *"is already
+aligned with R2 another way"*. An anchored partner, or an anchor the solve
+would have to move, drops it the same way, named. An anchored stand-in is
+fine: it doesn't move.
 
 ### Where it runs
 
@@ -144,20 +145,21 @@ when a placement fails during the real replay, skip that op and report it
 alongside the drift below, rather than trying to make the collection-time
 refusals exact.
 
-## What this does not fix: drift afterwards
+## Afterwards: the follow, and what it can't keep
 
-Replay doesn't run the solver; followers are only what was recorded
-(`limitations.md`, "Replay does not run the alignment solver"). After a
-placement:
+The missing element's own movement — its moves, resizes and rotations, and
+those it made as a follower — is never handed to the stand-in: a movement op
+whose referent is missing is dropped without a conflict (`isMovementOp`), so
+an element that was only ever moved raises none, and a stand-in stays where
+its own history put it. Placement starts from there.
 
-- the partner's later moves recorded the *missing* element following as
-  consequent ops. `remapConsequents` hands those to the stand-in, so it stays
-  aligned. A follower resize scales the stand-in by the recorded factors
-  (`onStandIn`), and a candidate that can't stretch is refused if the missing
-  element was ever stretched as a follower;
-- the stand-in's own later moves were recorded while it was free and carry no
-  follower, and its *existing* partners never recorded following the new
-  partner — from the first such move, a link stops holding.
+Once placed, the stand-in holds its links like any element: replay solves
+each Moment's followers rather than replaying them (`followAlignments.ts`),
+so the stand-in follows its partners' later moves and they follow its own.
+A partner the placement moved replays its later moves and resizes as changes
+rather than recorded geometry (`displaced`): written absolutely, its first
+later move would put it back where its history had it and drag the
+stand-in along.
 
 **The post-replay check** reports what that leaves. After each replay in a
 resolution session, `findBrokenAlignments` tests every hard link for
