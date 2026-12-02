@@ -35,7 +35,13 @@ rewriting the element's content rather than its box.
 single-element path only. Per-element proposed bounds come from a common box
 scale, so the driver's edges are not affine in one proposed length the way
 `clampSizeToAlignments` needs them to be. A multi-element resize can therefore
-close a gap past contact or squash a partner below `MIN_ALIGNED_SIZE`.
+close a gap past contact or squash a partner below `MIN_ALIGNED_SIZE`, or below
+what its label needs, and then the label grows the partner back over whatever
+it was aligned to.
+
+**Sticky notes don't stop a gesture.** The clamps ask what a partner's label
+needs only where the fork fits the label. A note that alignment squeezes below
+what upstream's fit allows grows back on its own and breaks the alignment.
 
 **A gesture stops at the first contact, even where the rest could be
 absorbed.** The solve has equality rows only, so its answer is one linear
@@ -202,17 +208,51 @@ are left out, since moving one needs the router, and replay their recorded
 follows; after a skip or remap those end where the element was when the
 follow was recorded.
 
-**A follower's label is re-centred, not refitted.** A container that followed
-has its label moved by how far the container's centre went. Live, a
-container the solve stretched refits its label; replay keeps the label's
-recorded size and font.
+**Replay doesn't refit arrow and sticky note labels.** Other labels are laid
+out afresh by the live fit (`fitLabels.ts`), so a skip can't leave one at a
+size its container no longer calls for. These two replay what was recorded,
+as the fit leaves them alone live too. A sticky note that followed an
+alignment has its label moved by how far the note's centre went.
 
-**An undone step of a combined move can't be restored after the next change.**
-An undone Moment stays in the log, skipped, and can be restored at any time.
-Consecutive moves share one Moment, though, so undoing one of them only
-shortens it, and the rest is held by the redo stack alone — which the next
-change clears. Deliberate: keeping them would put the separate moves back in
-the log.
+**A label that fits at no size spills out of its container in a replay.** Live,
+typing or picking a size that can't fit grows the container, and a resize
+that would leave none, of the container or of one it is aligned to, stops
+short. Replay can't do either, since the container's
+size is what the log recorded, so the label is set at `MIN_FONT_SIZE_VC`
+(or the size its author picked, if that is smaller). A label that was shrunk
+below that minimum before it was raised from 1 to 4 has this happen too, as
+its box was sized for the smaller text.
+
+**Replay measures labels in the main window.** The live fit measures text with
+the editor's own render environment; replay has none to hand and uses the
+global one. They differ only for an editor rendered into another window.
+
+**An undone step of a combined move or resize can't be restored after the next
+change.** An undone Moment stays in the log, skipped, and can be restored at
+any time. Consecutive moves share one Moment, though, as consecutive resizes
+do, so undoing one of them only shortens it, and the rest is held by the redo
+stack alone — which the next change clears. Deliberate: keeping them would put
+the separate steps back in the log.
+
+**Lines and freehand drawings don't combine their resizes.** Resizing one
+changes its points, which the log has no resize op for and records as `raw`,
+and only moves and resizes are combined. A multi-element or group resize with
+one among what it resizes stays apart for the same reason.
+
+**Scaling text from the Stats panel is recorded as `raw`.** It writes just what
+picking a font size does, and what tells the two apart is a resize handle being
+let go (`isResizeGesture`). Dragging a handle, or setting only the width of
+text, is a resize.
+
+**A redo cancelled in conflict resolution can't be redone.** A redo opens a
+session only if something was skipped by hand after the undo: draw A, recolour
+it, undo the recolour, skip "draw A", redo. Cancel skips the recolour again,
+but its redo entry is gone, so redo no longer offers it even once "draw A" is
+restored. `VersionLog.redo` means to keep the entry for a retry, but
+triggering `onChangeEmitter` has the toolbar ask `getRedoTarget`, which drops
+any entry whose Moment is active — as this one is until the cancel. Nothing is
+lost: the Moment is still in the log, and Restore on its card does the same.
+The fix is to drop an entry only once its redo has gone through.
 
 **Broken alignments are only reported during a resolution session.** While one
 is open, the bar counts the hard links and gap chains that no longer hold and

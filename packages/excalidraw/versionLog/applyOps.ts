@@ -10,15 +10,26 @@
  *
  */
 
-import { isElbowArrow } from "@excalidraw/element";
+import { getFontString } from "@excalidraw/common";
+import {
+  isAutoFitBoundText,
+  isBoundToContainer,
+  isElbowArrow,
+  isTextElement,
+  measureText,
+  wrapText,
+} from "@excalidraw/element";
 
 import type {
   ElementAlignment,
   ElementGapAlignment,
+  ElementsMap,
+  ExcalidrawTextElement,
   OrderedExcalidrawElement,
 } from "@excalidraw/element/types";
 import type { Radians } from "@excalidraw/math";
 
+import { fitLabels } from "./fitLabels";
 import { followBindings } from "./followBindings";
 import { applyMatrixToPoint, inverseMatrix } from "./transform";
 import {
@@ -27,7 +38,12 @@ import {
 } from "./types";
 
 import type { TransformMatrix } from "./transform";
-import type { ArrowGeometryChange, LogOperation } from "./types";
+import type {
+  ArrowGeometryChange,
+  LogOperation,
+  LogPropertyMap,
+  TextLayoutChange,
+} from "./types";
 
 /**
  * Mutable scene snapshot used during op application. Keyed by element
@@ -272,6 +288,94 @@ const resizedPosition = (
   return { x: cx - width / 2, y: cy - height / 2 };
 };
 
+/**
+ * The authored size a recorded `fontSize` stands for, when `values` is about
+ * to be written to a label the fork fits. The log records the one the user
+ * picked under that name (`foldBaseFontSizeVC`), and the fit measures from
+ * `baseFontSizeVC`, so writing `fontSize` alone would be undone by it.
+ */
+const authoredFontSize = (
+  scene: SceneSnapshot,
+  id: string,
+  values: LogPropertyMap,
+): { baseFontSizeVC?: number } => {
+  const el = scene.get(id);
+  const { fontSize } = values;
+  return el &&
+    typeof fontSize === "number" &&
+    !("baseFontSizeVC" in values) &&
+    isTextElement(el) &&
+    isAutoFitBoundText(
+      { ...el, ...values } as ExcalidrawTextElement,
+      scene as unknown as ElementsMap,
+    )
+    ? { baseFontSizeVC: fontSize }
+    : {};
+};
+
+/** Float noise: a font size scaled there and back isn't quite the same. */
+const EPSILON = 1e-6;
+
+const withoutWhitespace = (text: string) => text.replace(/\s/g, "");
+
+/**
+ * What a resize writes to a text element besides its box, for a text whose
+ * box is `size` on this side of it. `relative` scales the font size rather
+ * than writing the recorded one, as moves and resizes do.
+ *
+ * The recorded wrapping is right only for the text and the font size it was
+ * recorded with. Where a skipped edit or size pick has left the element with
+ * others, the text is wrapped afresh, and its height is whatever that takes.
+ */
+const textLayoutUpdates = (
+  scene: SceneSnapshot,
+  el: OrderedExcalidrawElement,
+  { before, after }: TextLayoutChange,
+  forward: boolean,
+  size: { width: number; height: number },
+  relative: boolean,
+): Partial<ExcalidrawTextElement> => {
+  if (!isTextElement(el)) {
+    return {};
+  }
+  const [from, to] = forward ? [before, after] : [after, before];
+  const fitted = isAutoFitBoundText(el, scene as unknown as ElementsMap);
+  let fontSize = fitted ? el.baseFontSizeVC ?? el.fontSize : el.fontSize;
+  if (from.fontSize !== to.fontSize) {
+    fontSize = relative
+      ? (fontSize * to.fontSize) / from.fontSize
+      : to.fontSize;
+  }
+  // `fitLabels` does the rest, given the size the author picked
+  if (fitted) {
+    return from.fontSize === to.fontSize
+      ? {}
+      : { fontSize, baseFontSizeVC: fontSize };
+  }
+
+  const { autoResize } = to;
+  if (
+    Math.abs(fontSize - to.fontSize) <= EPSILON &&
+    withoutWhitespace(to.text) === withoutWhitespace(el.originalText)
+  ) {
+    return { text: to.text, fontSize, autoResize };
+  }
+  const font = getFontString({ fontSize, fontFamily: el.fontFamily });
+  // a label wraps to its container, so its width is what says where
+  const wraps = !autoResize || !!el.containerId;
+  const text = wraps
+    ? wrapText(el.originalText, font, size.width)
+    : el.originalText;
+  const { width, height } = measureText(text, font, el.lineHeight);
+  return {
+    text,
+    fontSize,
+    autoResize,
+    height,
+    width: wraps ? size.width : width,
+  };
+};
+
 // ---------------------------------------------------------------------
 //TODO: Evaluate if we need to get rid of this function
 /**
@@ -295,6 +399,7 @@ const applyConsequentOps = (
   >,
   scene: SceneSnapshot,
   direction: ApplyDirection,
+  displaced: ReadonlySet<string>,
 ): void => {
   if (!op.consequentOps || op.consequentOps.length === 0) {
     return;
@@ -311,14 +416,27 @@ const applyConsequentOps = (
   //
   // Applied without a follow pass of their own: their ids are part of the
   // parent's, so the pass after the parent covers them.
+  //
+  // A label is bound to its container, but not as an arrow is: nothing
+  // derives a sticky note's or an arrow's (`fitLabels` does the rest). It
+  // is written where it was recorded, as its container is.
+  const isLabelOp = (c: LogOperation) =>
+    getOperationElementIds(c).some((id) =>
+      isBoundToContainer(scene.get(id) ?? null),
+    );
   const replayed = op.consequentOps.filter(
     (c) =>
       c.consequenceReason?.kind !== "binding" ||
       c.kind === "move" ||
+      isLabelOp(c) ||
       getOperationElementIds(c).some((id) => isElbowArrow(scene.get(id))),
   );
   for (const c of direction === "backward" ? replayed.reverse() : replayed) {
-    applyOpToScene(c, scene, direction, true);
+    if (isLabelOp(c)) {
+      applyOpToScene(c, scene, direction, false, displaced);
+    } else {
+      applyOpToScene(c, scene, direction, true);
+    }
   }
 };
 
@@ -385,7 +503,7 @@ const applyOpToScene = (
             : op.from,
         );
       }
-      applyConsequentOps(op, scene, direction);
+      applyConsequentOps(op, scene, direction, displaced);
       break;
     }
     case "move-group": {
@@ -403,7 +521,7 @@ const applyOpToScene = (
           recorded ?? { x: el.x + sign * op.dx, y: el.y + sign * op.dy },
         );
       }
-      applyConsequentOps(op, scene, direction);
+      applyConsequentOps(op, scene, direction, displaced);
       break;
     }
 
@@ -413,7 +531,7 @@ const applyOpToScene = (
       const angle = (forward ? op.to : op.from) as Radians;
       updateElement(scene, op.elementId, { angle });
       if (op.kind === "rotate") {
-        applyConsequentOps(op, scene, direction);
+        applyConsequentOps(op, scene, direction, displaced);
       }
       break;
     }
@@ -436,7 +554,7 @@ const applyOpToScene = (
           angle: (el.angle + angle) as Radians,
         });
       }
-      applyConsequentOps(op, scene, direction);
+      applyConsequentOps(op, scene, direction, displaced);
       break;
     }
 
@@ -495,10 +613,20 @@ const applyOpToScene = (
           ...points,
           width: dims.width,
           height: dims.height,
+          ...(op.kind === "resize" &&
+            op.textLayout &&
+            textLayoutUpdates(
+              scene,
+              el,
+              op.textLayout,
+              forward,
+              dims,
+              relative(op.elementId),
+            )),
         } as Partial<OrderedExcalidrawElement>);
       }
       if (op.kind === "resize") {
-        applyConsequentOps(op, scene, direction);
+        applyConsequentOps(op, scene, direction, displaced);
       }
       break;
     }
@@ -512,13 +640,23 @@ const applyOpToScene = (
         }
         const width = el.width * sx;
         const height = el.height * sy;
+        const textLayout = op.textLayouts?.[id];
         updateElement(scene, id, {
           ...resizedPosition(el, op.transform, forward, width, height),
           width,
           height,
-        });
+          ...(textLayout &&
+            textLayoutUpdates(
+              scene,
+              el,
+              textLayout,
+              forward,
+              { width, height },
+              true,
+            )),
+        } as Partial<OrderedExcalidrawElement>);
       }
-      applyConsequentOps(op, scene, direction);
+      applyConsequentOps(op, scene, direction, displaced);
       break;
     }
 
@@ -705,11 +843,14 @@ const applyOpToScene = (
           });
         }
       } else {
-        updateElement(
-          scene,
-          entry.elementId,
-          values as Partial<OrderedExcalidrawElement>,
-        );
+        // freed from its container, a label stays as it was fitted to it
+        if ("containerId" in values) {
+          fitLabels(scene, new Set([entry.elementId]));
+        }
+        updateElement(scene, entry.elementId, {
+          ...values,
+          ...authoredFontSize(scene, entry.elementId, values),
+        } as Partial<OrderedExcalidrawElement>);
       }
       break;
     }

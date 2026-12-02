@@ -35,6 +35,7 @@ import {
 import type { BoundElement, ExcalidrawElement } from "@excalidraw/element/types";
 
 import { applyOpsToScene } from "./applyOps";
+import { fitLabels } from "./fitLabels";
 import {
   followAlignments,
   isFollowedOp,
@@ -160,6 +161,12 @@ export const replayActiveOps = (
   }
 
   for (const id of syncBoundElements(snapshot)) {
+    inPlay.add(id);
+  }
+
+  // Once, at the end: nothing in the walk reads a label's layout, except an
+  // op that frees one from its container, which fits it first.
+  for (const id of fitLabels(snapshot, inPlay)) {
     inPlay.add(id);
   }
 

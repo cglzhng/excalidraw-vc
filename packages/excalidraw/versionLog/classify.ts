@@ -1,3 +1,5 @@
+import { isBoundToContainer } from "@excalidraw/element";
+
 import type {
   ElementAlignment,
   ElementGapAlignment,
@@ -28,6 +30,8 @@ import type {
   LogEntry,
   LogOperation,
   LogPropertyMap,
+  TextLayout,
+  TextLayoutChange,
 } from "./types";
 
 import type { TransformMatrix } from "./transform";
@@ -86,14 +90,29 @@ const STYLE_PROPS: readonly string[] = [
 // changedElements: Contains references to every ExcalidrawElement that was changed
 // groupSizeCache: A map that contains the size of each group in the scene
 // selectedElementIds: The IDs of the elements that the user directly manipulated
+// isResizeGesture: Whether the user made the change by dragging a resize handle
 export const classifyEntries = (
   entries: readonly LogEntry[],
   changedElements: Record<string, OrderedExcalidrawElement>,
   groupSizeCache: Map<string, number>,
   selectedElementIds: ReadonlySet<string> = new Set(),
+  isResizeGesture = false,
 ): LogOperation[] => {
+  // The labels that only went along with their containers, read before the
+  // next pass folds away the sizes that say so. They are classified like
+  // anything else, so that a group transform still finds all of its members,
+  // and absorbed at the end (`absorbLabelFollows`).
+  const entryOf = new Map(entries.map((entry) => [entry.elementId, entry]));
+  const labelFollows = new Set(
+    entries
+      .filter((entry) =>
+        isLabelFollow(entry, entryOf, (id) => changedElements[id]),
+      )
+      .map((entry) => entry.elementId),
+  );
+
   // Pre-pass 0: drop link changes that aren't changes, and collapse a
-  // bound text's derived font size onto its authored one (see
+  // bound text's derived layout onto its authored font size (see
   // `stripPhantomLinkChanges`). Done on the entries themselves rather
   // than per-classifier, so nothing downstream — including the `raw`
   // op's property list in the panel — ever sees them.
@@ -135,7 +154,11 @@ export const classifyEntries = (
     findConsequentAlignmentChanges(
       entries,
       changedElements,
-      arrowConsumed,
+      // a label goes with its container, which may be a follower itself
+      new Set([
+        ...arrowConsumed,
+        ...entries.filter((entry) => labelFollows.has(entry.elementId)),
+      ]),
       selectedElementIds,
     );
 
@@ -189,7 +212,7 @@ export const classifyEntries = (
     if (groupingConsumed.has(entry) || alignmentConsumed.has(entry)) {
       continue;
     }
-    ops.push(classifyEntry(entry, changedElements));
+    ops.push(classifyEntry(entry, changedElements, isResizeGesture));
   }
 
   // Post-pass: detect generic group-transform events (move-group,
@@ -229,6 +252,8 @@ export const classifyEntries = (
     // it ends up filed under
     for (const entry of list) {
       consequenceReasons.set(entry.elementId, { kind: "binding" });
+      // so that its label finds the op the arrow was absorbed into
+      driverOfFollower.set(entry.elementId, target);
     }
   }
   attachConsequences(
@@ -236,7 +261,9 @@ export const classifyEntries = (
     consequences,
     changedElements,
     consequenceReasons,
+    isResizeGesture,
   );
+  absorbLabelFollows(finalOps, labelFollows, changedElements, resolveDriver);
 
   // Last, so it replays after whatever it rode along with, and so
   // "anything else in this Moment?" has its answer.
@@ -267,6 +294,112 @@ export const classifyEntries = (
   console.groupEnd();
 
   return finalOps;
+};
+
+/** What placing a label on its container, or refitting it, can write. Typing
+ * into one also writes `originalText`. */
+const LABEL_REFIT_KEYS: ReadonlySet<string> = new Set([
+  "x",
+  "y",
+  "width",
+  "height",
+  "angle",
+  "text",
+  "fontSize",
+  "baseFontSize",
+  "baseFontSizeVC",
+]);
+
+/** The sizes a user picks. A refit records one at most once, and a resize
+ * that keeps the container's aspect ratio scales it. */
+const AUTHORED_SIZE_KEYS = ["baseFontSize", "baseFontSizeVC"] as const;
+
+/** Whether `entry` scales its element's width and height alike. */
+const keepsAspectRatio = ({ before, after }: LogEntry): boolean => {
+  const scaleX = Number(after.width) / Number(before.width);
+  const scaleY = Number(after.height) / Number(before.height);
+  return Math.abs(scaleX - scaleY) <= 1e-6;
+};
+
+/**
+ * Whether `entry` is a label only going along with its container, which
+ * changed in the same gesture (`entryOf`). A label follows as alignment
+ * partners do, and what that takes differs from one drag to the next: it may
+ * only move in one and be wrapped or shrunk in another.
+ */
+export const isLabelFollow = (
+  entry: LogEntry | undefined,
+  entryOf: ReadonlyMap<string, LogEntry>,
+  getElement: (id: string) => ExcalidrawElement | undefined,
+): boolean => {
+  const element = entry && getElement(entry.elementId);
+  if (!element || entry.type !== "update" || !isBoundToContainer(element)) {
+    return false;
+  }
+  const container = entryOf.get(element.containerId);
+  if (!container) {
+    return false;
+  }
+  const { before, after } = entry;
+  return (
+    [...getChangedKeys(entry)].every((key) => LABEL_REFIT_KEYS.has(key)) &&
+    (keepsAspectRatio(container) ||
+      AUTHORED_SIZE_KEYS.every(
+        (key) => before[key] == null || before[key] === after[key],
+      ))
+  );
+};
+
+/**
+ * Move the op of every label in `labelFollows` into the `consequentOps` of
+ * the op that moved its container, or that its container was itself absorbed
+ * into (`resolveDriver`). One that a group transform took in is part of that
+ * already, and one whose container has no op that absorbs others — it is an
+ * arrow being reshaped, say — stays as it is.
+ */
+const absorbLabelFollows = (
+  ops: LogOperation[],
+  labelFollows: ReadonlySet<string>,
+  changedElements: Record<string, OrderedExcalidrawElement>,
+  resolveDriver: (elementId: string) => string,
+): void => {
+  const causeOf = (containerId: string) => {
+    const driverId = resolveDriver(containerId);
+    return ops.find((op) => {
+      switch (op.kind) {
+        case "move":
+        case "resize":
+        case "rotate":
+          return op.elementId === driverId;
+        case "move-group":
+        case "resize-group":
+        case "rotate-group":
+          return op.elementIds.includes(driverId);
+        default:
+          return false;
+      }
+    }) as { consequentOps?: ConsequentOp[] } | undefined;
+  };
+
+  for (const op of [...ops]) {
+    const id =
+      op.kind === "raw"
+        ? op.entry.elementId
+        : op.kind === "move" || op.kind === "resize" || op.kind === "rotate"
+        ? op.elementId
+        : null;
+    const label = id && labelFollows.has(id) ? changedElements[id] : null;
+    const cause =
+      label && isBoundToContainer(label) ? causeOf(label.containerId) : null;
+    if (!cause) {
+      continue;
+    }
+    ops.splice(ops.indexOf(op), 1);
+    (cause.consequentOps ??= []).push({
+      ...op,
+      consequenceReason: { kind: "binding" },
+    });
+  }
 };
 
 /**
@@ -352,10 +485,47 @@ const buildEntryGeometryMatrix = (
   return composeMatrix(after, beforeInv);
 };
 
+const TEXT_LAYOUT_KEYS = ["text", "fontSize", "autoResize"] as const;
+
+/**
+ * A text element's layout around a resize, or `null` if `entry` isn't one.
+ *
+ * Resizing text re-lays it out: a side handle wraps it to the new width,
+ * which rewrites `text` and turns `autoResize` off, and a corner scales
+ * `fontSize`. What tells that from an edit is that `originalText`, which
+ * holds the text without its wrapping, stays the same. Picking a font size
+ * writes just what a corner does, so that much is left to whether the user
+ * was resizing.
+ */
+const getTextLayoutChange = (
+  entry: LogEntry,
+  current: OrderedExcalidrawElement | undefined,
+  changed: ReadonlySet<string>,
+  isResizeGesture: boolean,
+): TextLayoutChange | null => {
+  if (
+    current?.type !== "text" ||
+    !(changed.has("width") || changed.has("height")) ||
+    changed.has("originalText") ||
+    // unwrapping the text, which is a command of its own
+    (changed.has("autoResize") && entry.after.autoResize === true) ||
+    (changed.has("fontSize") && !isResizeGesture)
+  ) {
+    return null;
+  }
+  // what the entry doesn't carry didn't change
+  const layout = (side: LogPropertyMap) =>
+    Object.fromEntries(
+      TEXT_LAYOUT_KEYS.map((key) => [key, key in side ? side[key] : current[key]]),
+    ) as unknown as TextLayout;
+  return { before: layout(entry.before), after: layout(entry.after) };
+};
+
 // Turn ONE LogEntry into ONE corresponding LogOperation
 const classifyEntry = (
   entry: LogEntry,
   changedElements: Record<string, OrderedExcalidrawElement>,
+  isResizeGesture: boolean,
 ): LogOperation => {
   if (entry.type === "create") {
     return {
@@ -396,6 +566,20 @@ const classifyEntry = (
   const hasPosChange = changed.has("x") || changed.has("y");
 
   const hasGeometryChange = hasAngleChange || hasSizeChange || hasPosChange;
+
+  let textLayout = getTextLayoutChange(
+    entry,
+    current,
+    changed,
+    isResizeGesture,
+  );
+  if (textLayout) {
+    // `fitLabels` lays this one out, from the size its author picked
+    if (current && isFittedLabel(current) && !changed.has("fontSize")) {
+      textLayout = null;
+    }
+    TEXT_LAYOUT_KEYS.forEach((key) => changed.delete(key));
+  }
 
   changed.delete("angle");
   changed.delete("width");
@@ -469,6 +653,7 @@ const classifyEntry = (
         // regardless of rotation; read it off the matrix when we can.
         center: fixedPoint(transform),
         transform,
+        ...(textLayout && { textLayout }),
       };
     }
 
@@ -613,6 +798,20 @@ const hasRealProperties = (map: LogPropertyMap): boolean =>
   Object.keys(map).some((k) => !TRACKING_PROPS.has(k));
 
 /**
+ * Whether `element` is a label the fork fits to its container, so that its
+ * layout is derived. An arrow's or a sticky note's isn't (the container's
+ * type says so, as `isAutoFitBoundText` has it, but may not be at hand
+ * here): only an arrow's label has a position along it, and only a sticky
+ * note's an authored size of upstream's.
+ */
+const isFittedLabel = (element: OrderedExcalidrawElement | undefined) =>
+  element?.type === "text" &&
+  !!element.containerId &&
+  element.baseFontSizeVC !== undefined &&
+  element.baseFontSize == null &&
+  element.labelPosition == null;
+
+/**
  * Collapse a bound text's two font sizes into the one the user chose.
  *
  * `fontSize` on a bound text is derived: auto-fitting rewrites it
@@ -622,25 +821,31 @@ const hasRealProperties = (map: LogPropertyMap): boolean =>
  * `fontSize` keeps one font-size row in the panel, reading in the units
  * the user thinks in, and leaves the derived value out entirely.
  *
- * A change to `fontSize` alone is pure auto-fit and disappears.
+ * A change to `fontSize` alone is pure auto-fit and disappears, as does the
+ * first fit, which records as authored the size the text already had.
  */
 const foldBaseFontSizeVC = (
   before: LogPropertyMap,
   after: LogPropertyMap,
 ) => {
-  const authoredBefore = before.baseFontSizeVC;
-  const authoredAfter = after.baseFontSizeVC;
+  // With no authored size, `fontSize` was the size the user picked, and one
+  // the entry doesn't carry held at the other side's.
+  const known = before.baseFontSizeVC ?? after.baseFontSizeVC;
+  const authoredBefore = before.baseFontSizeVC ?? (known && before.fontSize);
+  const authoredAfter = after.baseFontSizeVC ?? (known && after.fontSize);
   delete before.baseFontSizeVC;
   delete after.baseFontSizeVC;
 
-  if (authoredBefore === authoredAfter) {
+  const from = authoredBefore ?? authoredAfter;
+  const to = authoredAfter ?? authoredBefore;
+  if (from === to) {
     // the authored size held; whatever `fontSize` did was auto-fit
     delete before.fontSize;
     delete after.fontSize;
     return;
   }
-  before.fontSize = authoredBefore ?? before.fontSize;
-  after.fontSize = authoredAfter ?? after.fontSize;
+  before.fontSize = from;
+  after.fontSize = to;
 };
 
 /**
@@ -673,20 +878,21 @@ const stripPhantomLinkChanges = (
               linkFieldEqual(field, entry),
           )
         : [];
-    // Only bound text has an authored size to fold to; a plain text's
-    // `fontSize` is the authored one and passes through untouched.
-    const element = changedElements[entry.elementId] as
-      | { baseFontSizeVC?: number }
-      | undefined;
-    const fontSizeFolded =
+    // Only a fitted label has an authored size to fold to; a plain text's
+    // `fontSize` is the authored one and passes through untouched. So does
+    // one the entry binds or frees: on one side of it, that is plain text.
+    const carries = (key: string) => key in entry.before || key in entry.after;
+    const isLabel =
       entry.type === "update" &&
-      element?.baseFontSizeVC !== undefined &&
-      ("fontSize" in entry.before ||
-        "fontSize" in entry.after ||
-        "baseFontSizeVC" in entry.before ||
-        "baseFontSizeVC" in entry.after);
+      isFittedLabel(changedElements[entry.elementId]) &&
+      !carries("containerId");
+    const fontSizeFolded =
+      isLabel && (carries("fontSize") || carries("baseFontSizeVC"));
+    // `text` is the label as wrapped, which is derived too. What the user
+    // typed is `originalText`.
+    const rewrapped = isLabel && carries("text") && !carries("originalText");
 
-    if (phantom.length === 0 && !fontSizeFolded) {
+    if (phantom.length === 0 && !fontSizeFolded && !rewrapped) {
       out.push(entry);
       continue;
     }
@@ -699,6 +905,10 @@ const stripPhantomLinkChanges = (
     }
     if (fontSizeFolded) {
       foldBaseFontSizeVC(before, after);
+    }
+    if (rewrapped) {
+      delete before.text;
+      delete after.text;
     }
     if (hasRealProperties(before) || hasRealProperties(after)) {
       out.push({ ...entry, before, after });
@@ -770,7 +980,7 @@ const linkArraysEqual = <T>(
 /**
  * Return the set of changed property keys on an entry, excluding noise
  */
-const getChangedKeys = (entry: LogEntry): Set<string> => {
+export const getChangedKeys = (entry: LogEntry): Set<string> => {
   const keys = new Set<string>();
   for (const k of Object.keys(entry.before)) {
     if (!TRACKING_PROPS.has(k)) {
@@ -1363,13 +1573,18 @@ const attachConsequences = (
   consequences: Map<string, LogEntry[]>,
   changedElements: Record<string, OrderedExcalidrawElement>,
   reasons: Map<string, ConsequenceReason>,
+  isResizeGesture: boolean,
 ): void => {
   if (consequences.size === 0) {
     return;
   }
   const toOps = (entries: LogEntry[]): ConsequentOp[] =>
     entries.map((e) => {
-      const op: ConsequentOp = classifyEntry(e, changedElements);
+      const op: ConsequentOp = classifyEntry(
+        e,
+        changedElements,
+        isResizeGesture,
+      );
       const reason = reasons.get(e.elementId);
       if (reason) {
         op.consequenceReason = reason;
@@ -1897,6 +2112,12 @@ const detectGroups = (
       });
     }
     if (op.kind === "resize" || op.kind === "arrow-resize") {
+      const textLayouts: Record<string, TextLayoutChange> = {};
+      for (const c of cands) {
+        if (c.op.kind === "resize" && c.op.textLayout) {
+          textLayouts[c.op.elementId] = c.op.textLayout;
+        }
+      }
       groupOps.push({
         kind: "resize-group",
         groupId,
@@ -1905,6 +2126,7 @@ const detectGroups = (
         scaleY: op.scaleY,
         center: op.center,
         transform: op.transform,
+        ...(Object.keys(textLayouts).length > 0 && { textLayouts }),
       });
     }
     if (op.kind === "rotate" || op.kind === "arrow-rotate") {

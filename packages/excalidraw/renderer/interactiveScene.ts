@@ -101,6 +101,7 @@ import {
   renderElementAlignmentLocks,
   renderGapAlignmentIcons,
   renderGapAlignmentLocks,
+  renderAnchorBorders,
   renderAnchorLockOverlays,
   getAnchorOverlays,
   getClampedExtentIds,
@@ -2664,24 +2665,10 @@ const _renderInteractiveScene = ({
     }
   });
 
-  // The equal-gap guides are drawn below, but the snap renderer needs to
-  // know which gaps they cover so it can drop its own duplicates of them.
   const gapGuideLines = getVisibleGapGuideLines(
     allElementsMap,
     selectedElements,
     alignmentDragMovers,
-  );
-  renderSnaps(
-    context,
-    appState,
-    gapGuideLines.flatMap((line) =>
-      line.spans.map((span) => ({
-        direction:
-          line.guide.axis === "x" ? ("horizontal" as const) : ("vertical" as const),
-        from: line.guide.axis === "x" ? span.from[0] : span.from[1],
-        to: line.guide.axis === "x" ? span.to[0] : span.to[1],
-      })),
-    ),
   );
 
   // Every guide line first, then every badge, so no line can be laid
@@ -2752,6 +2739,28 @@ const _renderInteractiveScene = ({
     allElementsMap,
     clampedExtentIds,
     refusalRuntime,
+  );
+  // under every line, snap lines included
+  renderAnchorBorders(
+    context,
+    appState,
+    allElementsMap,
+    anchorOverlays,
+    refusalRuntime,
+  );
+  // The equal-gap guides are drawn below, but the snap renderer needs to
+  // know which gaps they cover so it can drop its own duplicates of them.
+  renderSnaps(
+    context,
+    appState,
+    gapGuideLines.flatMap((line) =>
+      line.spans.map((span) => ({
+        direction:
+          line.guide.axis === "x" ? ("horizontal" as const) : ("vertical" as const),
+        from: line.guide.axis === "x" ? span.from[0] : span.from[1],
+        to: line.guide.axis === "x" ? span.to[0] : span.to[1],
+      })),
+    ),
   );
   renderGapAlignmentLocks(
     context,

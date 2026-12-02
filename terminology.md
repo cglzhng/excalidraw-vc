@@ -44,7 +44,7 @@ The in-memory history of everything that has happened to the scene, newest-first
 (`versionLog/VersionLog.ts`). It subscribes to the store's durable increments, classifies each into semantic operations, and exposes them to the sidebar panel. 
 
 ### Moment
-One atomic entry in the log — the unit the user thinks of as "a single change." (We deliberately avoid Excalidraw's word "increment" here: our moment is a user-facing wrapper, not the same thing.) Corresponds to one Excalidraw `DurableIncrement` (one store commit) — or to a run of them, when each only moves what the one before it moved, since consecutive moves of the same thing are combined (`versionLog/combineMoves.ts`) — and is stored as a `LogMoment`: an id, a timestamp, the list
+One atomic entry in the log — the unit the user thinks of as "a single change." (We deliberately avoid Excalidraw's word "increment" here: our moment is a user-facing wrapper, not the same thing.) Corresponds to one Excalidraw `DurableIncrement` (one store commit) — or to a run of them, when each only moves what the one before it moved, or only resizes what it resized, since consecutive moves or resizes of the same thing are combined (`versionLog/combineMoves.ts`) — and is stored as a `LogMoment`: an id, a timestamp, the list
 of `operations` derived from it, and the raw `delta` it came from. A single moment can hold many operations (a multi-select drag, a paste, a group move).
 
 ### Operation (op)
@@ -127,7 +127,8 @@ the timeline in either direction.
 ### Consequential change / consequent ops
 A change that happened only as a *side effect* of another operation in
 the same moment — most commonly a bound arrow's geometry shifting
-because the element it's bound to moved. Semantically it's one user
+because the element it's bound to moved, or a label refitted because its
+container was resized. Semantically it's one user
 action, so the follow-on is not shown as its own row; instead it's
 classified into its own `LogOperation`s and stashed on the causing op as
 `consequentOps`, to be replayed alongside it. See `classify.ts` and

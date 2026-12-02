@@ -222,7 +222,10 @@ export const FRAME_STYLE = {
   nameLineHeight: 1.25,
 };
 
+/** What sticky note code clamps to; see `MIN_FONT_SIZE_VC` for the rest. */
 export const MIN_FONT_SIZE = 1;
+/** The smallest that resizing or fitting makes text, sticky notes aside. */
+export const MIN_FONT_SIZE_VC = 4;
 export const DEFAULT_FONT_SIZE = 20;
 export const STICKY_NOTE_MIN_FONT_SIZE = 16;
 export const STICKY_NOTE_MAX_FONT_SIZE = 512;

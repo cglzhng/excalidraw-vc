@@ -24,7 +24,7 @@ import {
   getOperationElementIds,
 } from "./types";
 
-import type { GroupNode, LogOperation } from "./types";
+import type { GroupNode, LogOperation, TextLayoutChange } from "./types";
 
 import type { VersionLog } from "./VersionLog";
 
@@ -307,6 +307,17 @@ const collectSubGroupIds = (node: GroupNode): string[] => {
   return ids;
 };
 
+/** The layout properties a resize changed on a text element. */
+const textLayoutProperties = (
+  elementId: string,
+  change: TextLayoutChange | undefined,
+): Array<{ elementId: string; property: string }> =>
+  change
+    ? (["text", "fontSize", "autoResize"] as const)
+        .filter((key) => change.before[key] !== change.after[key])
+        .map((property) => ({ elementId, property }))
+    : [];
+
 /**
  * Properties the op consumes via a recorded `from` / `before`
  * snapshot. These are the soft-dep probes: the op expects each
@@ -334,6 +345,11 @@ const getReadProperties = (
     case "arrow-rotate":
       return [{ elementId: op.elementId, property: "angle" }];
     case "resize":
+      return [
+        { elementId: op.elementId, property: "width" },
+        { elementId: op.elementId, property: "height" },
+        ...textLayoutProperties(op.elementId, op.textLayout),
+      ];
     case "arrow-resize":
       return [
         { elementId: op.elementId, property: "width" },
@@ -421,6 +437,9 @@ const getWrittenProperties = (
         { elementId: op.elementId, property: "y" },
         { elementId: op.elementId, property: "width" },
         { elementId: op.elementId, property: "height" },
+        ...(op.kind === "resize"
+          ? textLayoutProperties(op.elementId, op.textLayout)
+          : []),
       ];
     case "resize-group":
       return op.elementIds.flatMap((id) => [
@@ -428,6 +447,7 @@ const getWrittenProperties = (
         { elementId: id, property: "y" },
         { elementId: id, property: "width" },
         { elementId: id, property: "height" },
+        ...textLayoutProperties(id, op.textLayouts?.[id]),
       ]);
     case "restyle":
       return op.changes.map(({ property }) => ({

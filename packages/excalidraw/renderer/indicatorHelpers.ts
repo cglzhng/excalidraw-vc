@@ -177,14 +177,14 @@ const MIN_SIZE_WARNING_FILL_OPACITY = 0.5;
  * swell would balloon its long side while barely moving the short one. */
 const MIN_SIZE_WARNING_PULSE = 2;
 
-/** The border round an anchor named in a refusal or a release. Stroked on
+/** The border round an element whose warning anvil is drawn. Stroked on
  * the bounds themselves, straddling the edge as the alignment highlight
  * does. Screen pixels, except the opacity. */
 const ANCHOR_WARNING_BORDER_WIDTH = 4;
 const ANCHOR_WARNING_BORDER_OPACITY = 0.5;
 /** How much thicker the border gets at the peak of its pulse. It thickens
  * rather than grows, so the edge it marks stays put. */
-const ANCHOR_WARNING_BORDER_PULSE = 4;
+const ANCHOR_WARNING_BORDER_PULSE = 3;
 
 /** The padlock silhouette, in fractions of the badge radius (or, where
  * noted, of another part of the lock). */
@@ -354,6 +354,8 @@ const ANCHOR_ICON_MAX_SIZE = 60;
  * the icon firms up under the pointer to say it can be clicked. */
 const ANCHOR_LINE_RATIO = 0.03;
 const ANCHOR_LINE_RATIO_HOVER = 0.06;
+/** What a refusing anchor's outline thickens to at the peak of its pulse. */
+const ANCHOR_LINE_RATIO_FLASH = 0.06;
 
 /** Opacity of an anvil overlay drawn over an element's own fill: it has
  * to stay translucent enough to read as an annotation rather than as part
@@ -899,12 +901,13 @@ export const drawMinimumSizeWarning = (
 };
 
 /**
- * The border drawn on an anchor named in a refusal or a release. It
- * flashes and thickens on the refusal beat, as {@link drawMinimumSizeWarning}
- * does: the anvil over the element stays steady and says *that* it is an
- * anchor in the way, and the border is what pulses with the lines naming it.
- * A translucent border rather than a block, so the anvil inside it stays
- * legible.
+ * The border drawn on an anchor under its warning anvil. On a refusing one
+ * it flashes and thickens on the refusal beat, as
+ * {@link drawMinimumSizeWarning} does: the anvil over the element says *that*
+ * it is an anchor in the way, and the border, with the anvil's own outline,
+ * is what pulses with the lines naming it. On a permitting one `flashRuntime`
+ * is null, and the border holds still where the flash rests. A translucent
+ * border rather than a block, so the anvil inside it stays legible.
  */
 export const drawAnchorWarningBorder = (
   context: CanvasRenderingContext2D,
@@ -915,18 +918,16 @@ export const drawAnchorWarningBorder = (
   zoom: number,
   theme: AppState["theme"],
   zenModeEnabled: boolean,
-  flashRuntime: number,
+  flashRuntime: number | null,
 ) => {
+  const runtime = flashRuntime ?? 0;
+
   context.save();
   context.globalAlpha = ANCHOR_WARNING_BORDER_OPACITY;
-  context.strokeStyle = getRefusalFlashColor(
-    theme,
-    zenModeEnabled,
-    flashRuntime,
-  );
+  context.strokeStyle = getRefusalFlashColor(theme, zenModeEnabled, runtime);
   context.lineWidth =
     (ANCHOR_WARNING_BORDER_WIDTH +
-      ANCHOR_WARNING_BORDER_PULSE * flashPhase(flashRuntime)) /
+      ANCHOR_WARNING_BORDER_PULSE * flashPhase(runtime)) /
     zoom;
   context.lineJoin = "round";
   context.setLineDash([]);
@@ -1165,7 +1166,7 @@ export const drawAnchorOverlayButton = (
 // The anchor warning shown mid-gesture on an anchored element that is
 // standing in the way of the drag or resize the user is attempting.
 //
-// Always thick, filled, and at full overlay strength, whether the anchor is
+// Always filled and at full overlay strength, whether the anchor is
 // refusing the gesture outright or merely the reason a partner had to
 // stretch rather than move: the element is anchored in both cases, and
 // that is what the anvil is reporting. The flashing border on the element
@@ -1175,6 +1176,10 @@ export const drawAnchorOverlayButton = (
 // flag ties the fill to the opacity. That pairing is right for the
 // button, where hollow means "not anchored"; here it would fade an anchor
 // that is very much anchored.
+//
+// On a refusing anchor `flashRuntime` is set, and the anvil's outline pulses
+// with that border, from the button's resting weight up to
+// `ANCHOR_LINE_RATIO_FLASH`. Otherwise it holds the hovered weight.
 export const drawAnchorOverlayWarning = (
   context: CanvasRenderingContext2D,
   cx: number,
@@ -1182,8 +1187,15 @@ export const drawAnchorOverlayWarning = (
   size: number,
   theme: AppState["theme"],
   zenModeEnabled: boolean,
+  flashRuntime: number | null,
 ) => {
   const light = theme === THEME.LIGHT || zenModeEnabled;
+  const ratio =
+    flashRuntime === null
+      ? ANCHOR_LINE_RATIO_HOVER
+      : ANCHOR_LINE_RATIO +
+        (ANCHOR_LINE_RATIO_FLASH - ANCHOR_LINE_RATIO) *
+          flashPhase(flashRuntime);
 
   context.save();
   context.globalAlpha = ANCHOR_OVERLAY_OPACITY;
@@ -1193,7 +1205,7 @@ export const drawAnchorOverlayWarning = (
     cy,
     size,
     light ? ANCHOR_WARNING_COLOR_LIGHT : ANCHOR_WARNING_COLOR_DARK,
-    Math.max(size * ANCHOR_LINE_RATIO_HOVER, 1),
+    Math.max(size * ratio, 1),
     true,
   );
   context.restore();

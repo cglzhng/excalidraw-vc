@@ -14,6 +14,7 @@ import {
   solveAlignmentResponse,
 } from "./alignmentSolve";
 import { newElementWith } from "./mutateElement";
+import { getMinExtentForBoundText } from "./textElement";
 
 import type { Bounds } from "@excalidraw/common";
 import type { InclusiveRange } from "@excalidraw/math";
@@ -687,6 +688,65 @@ export const clampBlameKey = (blame: ClampBlame | null): string =>
     ? `gap:${blame.axis}:${blame.ids.join(",")}:${blame.at}`
     : `extent:${blame.axis}:${blame.elementId}`;
 
+/** One axis of a gesture, clamped. */
+type ClampedAxis = {
+  readonly value: number;
+  readonly blame: ClampBlame | null;
+  /** how much wider or taller the clamped gesture makes an element */
+  readonly stretchOf: (id: string) => number;
+};
+
+/**
+ * Clamp x, then y, with every label still fitting its container afterwards.
+ *
+ * A label wraps, so how narrow its container may get depends on how tall it
+ * is, and the other way round. x goes first and takes a container to be as
+ * tall as it is now, or as tall as the gesture would make it if that is
+ * taller; y then goes by the width x ended at.
+ *
+ * `clampAxis` is handed how much an element stretches along the other axis,
+ * or null to leave labels out of it.
+ */
+const clampBothAxes = (
+  clampAxis: (
+    axis: Axis,
+    crossStretchOf: ((id: string) => number) | null,
+  ) => ClampedAxis,
+): { x: ClampedAxis; y: ClampedAxis } => {
+  // only asked for if there is a label to fit
+  let unfittedY: ClampedAxis | null = null;
+  const x = clampAxis("x", (id) => {
+    unfittedY = unfittedY ?? clampAxis("y", null);
+    return Math.max(0, unfittedY.stretchOf(id));
+  });
+  return { x, y: clampAxis("y", x.stretchOf) };
+};
+
+/** The smallest a gesture may make `element`, which is `extent` long as it
+ * begins: what its label needs, or `minimum` if that is more. */
+const minExtentOf = (
+  element: ExcalidrawElement,
+  axis: Axis,
+  extent: number,
+  minimum: number,
+  crossStretchOf: ((id: string) => number) | null,
+  elementsMap: ElementsMap,
+): number => {
+  if (!crossStretchOf || !element.boundElements?.length) {
+    return minimum;
+  }
+  const needed = getMinExtentForBoundText(
+    element,
+    axis,
+    (axis === "x" ? element.height : element.width) +
+      crossStretchOf(element.id),
+    elementsMap,
+  );
+  // An extent read off the bounds can come out a hair below the element's
+  // own, and one already below its minimum isn't held to it.
+  return Math.max(minimum, Math.min(needed, extent));
+};
+
 export const clampDragToGapAlignments = (
   directlyMovedIds: ReadonlySet<string>,
   offset: { x: number; y: number },
@@ -700,10 +760,11 @@ export const clampDragToGapAlignments = (
 } => {
   const clampAxis = (
     axis: Axis,
-    t: number,
-  ): { value: number; blame: ClampBlame | null } => {
+    crossStretchOf: ((id: string) => number) | null,
+  ): ClampedAxis => {
+    const t = offset[axis];
     if (t === 0) {
-      return { value: t, blame: null };
+      return { value: t, blame: null, stretchOf: () => 0 };
     }
     const response = solveAlignmentResponse(
       alignmentDragDriver(directlyMovedIds),
@@ -775,9 +836,19 @@ export const clampDragToGapAlignments = (
       if (min === max) {
         continue;
       }
+      const element = originalElements.get(id) ?? elementsMap.get(id);
       const range = rangeOf(id);
-      if (range) {
-        keepNonNegative(range[1] - range[0] - MIN_ALIGNED_SIZE, max - min, {
+      if (element && range) {
+        const extent = range[1] - range[0];
+        const minExtent = minExtentOf(
+          element,
+          axis,
+          extent,
+          MIN_ALIGNED_SIZE,
+          crossStretchOf,
+          elementsMap,
+        );
+        keepNonNegative(extent - minExtent, max - min, {
           kind: "extent",
           axis,
           elementId: id,
@@ -789,19 +860,23 @@ export const clampDragToGapAlignments = (
     // before the drag does, so by the time the drag asks, a held gesture
     // arrives sitting on its contact point — give or take the float error
     // of the drag rebuilding the offset from absolute coordinates.
+    const value = Math.min(Math.max(t, lo), hi);
     return {
-      value: Math.min(Math.max(t, lo), hi),
+      value,
       blame:
         t >= hi - CLAMP_BLAME_EPSILON
           ? hiBlame
           : t <= lo + CLAMP_BLAME_EPSILON
           ? loBlame
           : null,
+      stretchOf: (id) => {
+        const { min, max } = deltaOf(id);
+        return (max - min) * value;
+      },
     };
   };
 
-  const x = clampAxis("x", offset.x);
-  const y = clampAxis("y", offset.y);
+  const { x, y } = clampBothAxes(clampAxis);
   return { x: x.value, y: y.value, blame: { x: x.blame, y: y.blame } };
 };
 
@@ -845,6 +920,9 @@ export const clampSizeToAlignments = (
     /** the smallest the driver itself may get — `MIN_RESIZE_EXTENT`,
      * which lives with the resize code that imports this */
     minDriverExtent: number;
+    /** whether the driver's label is scaled with it, as keeping the aspect
+     * ratio does, so that what it needs now says nothing about later */
+    scalesDriverLabel: boolean;
   },
 ): {
   nextWidth: number;
@@ -868,15 +946,21 @@ export const clampSizeToAlignments = (
 
   const clampAxis = (
     axis: Axis,
-    length: number,
-  ): { value: number; blame: ClampBlame | null } => {
+    crossStretchOf: ((id: string) => number) | null,
+  ): ClampedAxis => {
+    const length = axis === "x" ? size.nextWidth : size.nextHeight;
+    const unclamped: ClampedAxis = {
+      value: length,
+      blame: null,
+      stretchOf: () => 0,
+    };
     const origDriver = origRangeOf(driver.id, axis);
     if (!origDriver) {
-      return { value: length, blame: null };
+      return unclamped;
     }
     const originalLength = origDriver[1] - origDriver[0];
     if (length === originalLength) {
-      return { value: length, blame: null };
+      return unclamped;
     }
 
     // How far each of the driver's edges travels per unit the length grows.
@@ -898,10 +982,41 @@ export const clampSizeToAlignments = (
       elementsMap,
     );
     if (!response.feasible) {
-      return { value: length, blame: null };
+      return unclamped;
     }
 
     const NO_MOVEMENT = { min: 0, max: 0 };
+
+    const minDriverExtent = minExtentOf(
+      originalElements.get(driver.id) ?? driver,
+      axis,
+      originalLength,
+      opts.minDriverExtent,
+      opts.scalesDriverLabel ? null : crossStretchOf,
+      elementsMap,
+    );
+    // Only the elements the solve changes the size of: everything else keeps
+    // the extent it had.
+    const stretched: { id: string; extent: number; minExtent: number }[] = [];
+    for (const id of response.stretchers) {
+      const element = originalElements.get(id) ?? elementsMap.get(id);
+      const range = origRangeOf(id, axis);
+      if (element && range) {
+        const extent = range[1] - range[0];
+        stretched.push({
+          id,
+          extent,
+          minExtent: minExtentOf(
+            element,
+            axis,
+            extent,
+            MIN_ALIGNED_SIZE,
+            crossStretchOf,
+            elementsMap,
+          ),
+        });
+      }
+    }
 
     /**
      * Every quantity that has to stay at or above zero, in a fixed order so
@@ -942,23 +1057,14 @@ export const clampSizeToAlignments = (
       const driverDelta = deltaOf(driver.id);
       margins.push({
         value:
-          origDriver[1] -
-          origDriver[0] +
-          driverDelta.max -
-          driverDelta.min -
-          opts.minDriverExtent,
+          originalLength + driverDelta.max - driverDelta.min - minDriverExtent,
         blame: { kind: "extent", axis, elementId: driver.id },
       });
 
-      // Only the elements the solve changes the size of: everything else
-      // keeps the extent it had.
-      for (const id of response.stretchers) {
-        const range = origRangeOf(id, axis);
+      for (const { id, extent, minExtent } of stretched) {
         const delta = deltaOf(id);
         margins.push({
-          value: range
-            ? range[1] - range[0] + delta.max - delta.min - MIN_ALIGNED_SIZE
-            : Infinity,
+          value: extent + delta.max - delta.min - minExtent,
           blame: { kind: "extent", axis, elementId: id },
         });
       }
@@ -1001,19 +1107,26 @@ export const clampSizeToAlignments = (
       }
     }
     // at the bound as well as past it, as the drag clamp does
+    const value = clamp(length, lo, hi);
     return {
-      value: clamp(length, lo, hi),
+      value,
       blame:
         length >= hi - CLAMP_BLAME_EPSILON
           ? hiBlame
           : length <= lo + CLAMP_BLAME_EPSILON
           ? loBlame
           : null,
+      stretchOf: (id) => {
+        const deltas = applyAlignmentResponse(response, [
+          value - originalLength,
+        ]);
+        const { min, max } = deltas.get(id) ?? NO_MOVEMENT;
+        return max - min;
+      },
     };
   };
 
-  const x = clampAxis("x", size.nextWidth);
-  const y = clampAxis("y", size.nextHeight);
+  const { x, y } = clampBothAxes(clampAxis);
   return {
     nextWidth: x.value,
     nextHeight: y.value,

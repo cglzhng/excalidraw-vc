@@ -1477,10 +1477,11 @@ export const renderElementAlignmentLocks = (
 export type AnchorOverlays = {
   refusing: ReadonlySet<string>;
   permitting: ReadonlySet<string>;
-  /** the ones whose elements take a border that flashes with the lines
-   * naming them: the refusing anchors only. One that forced a resize to give
-   * up its held edge is left steady, though its lines still flash — the
-   * gesture went through, and a flashing border reads as a refusal. */
+  /** the ones whose borders flash with the lines naming them, and whose
+   * anvils' outlines thicken with it: the refusing anchors only. A permitting
+   * one's border is steady, even where it forced a resize to give up its held
+   * edge and its lines flash — the gesture went through, and a flashing
+   * border reads as a refusal. */
   flashing: ReadonlySet<string>;
 };
 
@@ -1521,8 +1522,8 @@ export const getAnchorOverlays = (
   }
   // An anchor that is only reshaping the gesture, not refusing it —
   // forcing a partner to stretch during a resize, or a gap chain to
-  // re-space around it during a drag — shown for the same reason, without
-  // the flashing border unless it forced a release. If one is somehow both,
+  // re-space around it during a drag — shown for the same reason, with a
+  // steady border rather than a flashing one. If one is somehow both,
   // refusing wins: that is the more urgent thing to say.
   const stretchAnchors = new Set(
     [
@@ -1535,6 +1536,43 @@ export const getAnchorOverlays = (
   }
 
   return { refusing: anchors, permitting: stretchAnchors, flashing: anchors };
+};
+
+/** The borders round the elements whose anvils {@link renderAnchorLockOverlays}
+ * draws. A pass of its own so that the scene can draw them under every guide
+ * line and icon, which end on the edges they mark. */
+export const renderAnchorBorders = (
+  context: CanvasRenderingContext2D,
+  appState: InteractiveCanvasAppState,
+  elementsMap: NonDeletedSceneElementsMap,
+  overlays: AnchorOverlays | null,
+  /** see {@link renderAlignmentLockIcons} */
+  flashRuntime: number | null,
+) => {
+  if (!overlays) {
+    return;
+  }
+  context.save();
+  context.translate(appState.scrollX, appState.scrollY);
+  for (const id of [...overlays.refusing, ...overlays.permitting]) {
+    const el = elementsMap.get(id);
+    if (!el) {
+      continue;
+    }
+    const b = getElementBounds(el, elementsMap);
+    drawAnchorWarningBorder(
+      context,
+      b[0],
+      b[1],
+      b[2],
+      b[3],
+      appState.zoom.value,
+      appState.theme,
+      appState.zenModeEnabled,
+      overlays.flashing.has(id) ? flashRuntime : null,
+    );
+  }
+  context.restore();
 };
 
 export const renderAnchorLockOverlays = (
@@ -1551,27 +1589,6 @@ export const renderAnchorLockOverlays = (
   const zoom = appState.zoom.value;
   context.save();
   context.translate(appState.scrollX, appState.scrollY);
-  // under the anvils, so a border round a small element doesn't cross one
-  if (flashRuntime !== null) {
-    for (const id of overlays.flashing) {
-      const el = elementsMap.get(id);
-      if (!el) {
-        continue;
-      }
-      const b = getElementBounds(el, elementsMap);
-      drawAnchorWarningBorder(
-        context,
-        b[0],
-        b[1],
-        b[2],
-        b[3],
-        zoom,
-        appState.theme,
-        appState.zenModeEnabled,
-        flashRuntime,
-      );
-    }
-  }
   for (const id of [...overlays.refusing, ...overlays.permitting]) {
     const el = elementsMap.get(id);
     if (!el) {
@@ -1585,6 +1602,7 @@ export const renderAnchorLockOverlays = (
       anchorIconSize(el, elementsMap, zoom),
       appState.theme,
       appState.zenModeEnabled,
+      overlays.flashing.has(id) ? flashRuntime : null,
     );
   }
   context.restore();

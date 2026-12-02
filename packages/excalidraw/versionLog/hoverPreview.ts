@@ -35,6 +35,7 @@
 import type { OrderedExcalidrawElement } from "@excalidraw/element/types";
 
 import { applyOpsToScene } from "./applyOps";
+import { fitLabels } from "./fitLabels";
 
 import type { SceneSnapshot } from "./applyOps";
 
@@ -245,5 +246,6 @@ const buildOppositeSideSnapshot = (
     applyOpsToScene(targetOps, snapshot, "forward");
   }
 
+  fitLabels(snapshot, new Set(getOperationElementIds(op)));
   return snapshot;
 };

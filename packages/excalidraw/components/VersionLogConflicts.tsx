@@ -64,12 +64,7 @@ export const VersionLogConflicts: React.FC = () => {
   const referentName = (c: PendingConflict) =>
     c.referentKind === "group"
       ? `group ${truncateId(c.referentId)}`
-      : shortIdOf(c.referentId) ??
-        // a referent whose creation the toggle skipped isn't in the
-        // scene at all; the copy captured when the session opened is
-        session.ghosts[c.referentId]?.[0]?.shortId ??
-        c.elementType ??
-        "element";
+      : shortIdOf(c.referentId) ?? c.elementType ?? "element";
   // about the scene these decisions produce, which Show before isn't
   const warnings = session.showingBefore
     ? []

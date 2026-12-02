@@ -265,6 +265,7 @@ export const followAlignments = (
   // or as a move of their own — and `writePlacement` carries them again
   // by the one they have now, so neither can be trusted alone: placed from
   // the Moment's start instead, by how far the container's centre went.
+  // `fitLabels` then lays out all but a sticky note's.
   const followers = new Set([...stripped, ...writes.keys()]);
   if (followers.size > 0) {
     for (const el of Array.from(snapshot.values())) {

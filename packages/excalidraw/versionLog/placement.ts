@@ -875,9 +875,9 @@ export const placeStandInsDropping = (
  * Write a solved placement to `snapshot`, returning the ids it changed so
  * the caller can re-place the arrows bound to them (`followBindings`).
  *
- * A container's label moves with it: replay has no layout pass to put it
- * back, and a label is never its own constraint. One whose container
- * stretched is moved by its container's centre — re-centred, not refitted.
+ * A container's label moves with it, by the container's centre where that
+ * stretched, since a label is never its own constraint. `fitLabels` lays it
+ * out properly once the replay is done, except a sticky note's.
  */
 export const writePlacement = (
   writes: ReadonlyMap<string, PlacementWrite>,

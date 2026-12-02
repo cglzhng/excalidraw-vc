@@ -125,6 +125,9 @@ export class Scene {
     [];
   private frames: readonly ExcalidrawFrameLikeElement[] = [];
   private elementsMap = toBrandedType<SceneElementsMap>(new Map());
+  /** every short id given out, by element id, including those of elements
+   * that have since left the scene */
+  private shortIds = new Map<ExcalidrawElement["id"], string>();
   private selectedElementsCache: {
     selectedElementIds: AppState["selectedElementIds"] | null;
     elements: readonly NonDeletedExcalidrawElement[] | null;
@@ -231,6 +234,11 @@ export class Scene {
     return (this.elementsMap.get(id) as T | undefined) || null;
   }
 
+  /** An element's short id, whether or not it is still in the scene. */
+  getShortId(id: ExcalidrawElement["id"]): string | undefined {
+    return this.shortIds.get(id);
+  }
+
   getNonDeletedElement(
     id: ExcalidrawElement["id"],
   ): NonDeleted<ExcalidrawElement> | null {
@@ -289,7 +297,7 @@ export class Scene {
     // replayed — comes through here, so this is the one place that has
     // to name them. It also sees the whole scene, which is what makes
     // the duplicate check possible.
-    assignShortIds(this.elements);
+    assignShortIds(this.elements, this.shortIds);
     this.elementsMap.clear();
     this.elements.forEach((element) => {
       if (isFrameLikeElement(element)) {
@@ -335,6 +343,7 @@ export class Scene {
     this.nonDeletedFramesLikes = [];
     this.frames = [];
     this.elementsMap.clear();
+    this.shortIds.clear();
     this.selectedElementsCache.selectedElementIds = null;
     this.selectedElementsCache.elements = null;
     this.selectedElementsCache.cache.clear();

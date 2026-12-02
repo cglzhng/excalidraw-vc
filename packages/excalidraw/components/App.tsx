@@ -803,6 +803,11 @@ class App extends React.Component<AppProps, AppState> {
    * re-render of its own
    */
   activeResizeHandle: TransformHandleDirection | null = null;
+  /**
+   * Whether the next store commit is that of a resize handle being let go,
+   * for the version log, which reads it as the commit reaches it.
+   */
+  private isCommittingResize = false;
   lastPointerUpEvent: React.PointerEvent<HTMLElement> | PointerEvent | null =
     null;
   // TODO this is a hack and we should ideally unify touch and pointer events
@@ -3961,6 +3966,7 @@ class App extends React.Component<AppProps, AppState> {
             (id) => this.state.selectedElementIds[id],
           ),
         ),
+      isResizeGesture: () => this.isCommittingResize,
     });
 
     // per. optimmisation, only subscribe if there is the `onIncrement` prop registered, to avoid unnecessary computation
@@ -4613,6 +4619,7 @@ class App extends React.Component<AppProps, AppState> {
     }
 
     this.store.commit(elementsMap, this.state);
+    this.isCommittingResize = false;
 
     // Do not notify consumers if we're still loading the scene. Among other
     // potential issues, this fixes a case where the tab isn't focused during
@@ -5157,7 +5164,7 @@ class App extends React.Component<AppProps, AppState> {
    * Undo and redo as skips in the version log, rather than Excalidraw's
    * own history: a change made outside the log would be lost on the
    * next replay. Same path as a toggle, conflict resolution included,
-   * except for the steps of a combined move (`replayUndoRedo`).
+   * except for the steps of a combined move or resize (`replayUndoRedo`).
    */
   public undoVersionLogMoment = (): boolean => {
     if (this.state.versionLogResolution) {
@@ -5175,8 +5182,8 @@ class App extends React.Component<AppProps, AppState> {
 
   /**
    * Show what an undo or redo did. A whole moment is a toggle. A step only
-   * changes how far a move went, so it can't cost an op its referent, and
-   * is committed without asking.
+   * changes how far a move or resize went, so it can't cost an op its
+   * referent, and is committed without asking.
    */
   private replayUndoRedo = (change: UndoneChange | null): boolean => {
     if (change == null) {
@@ -10713,6 +10720,7 @@ class App extends React.Component<AppProps, AppState> {
       } = this.state;
 
       this.activeResizeHandle = null;
+      this.isCommittingResize = pointerDownState.resize.isResizing;
       this.setState((prevState) => ({
         isResizing: false,
         isRotating: false,

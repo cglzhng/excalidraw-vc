@@ -8,7 +8,7 @@ import type {
 
 import { applyOpsToScene } from "./applyOps";
 import { classifyEntries } from "./classify";
-import { combineMoveEntries, moveTargets } from "./combineMoves";
+import { combineMovementEntries, movementTargets } from "./combineMoves";
 import { getOperationElementIds } from "./types";
 
 import type {
@@ -35,7 +35,7 @@ export type LogFilter =
 
 /**
  * One thing undo took back, and redo can restore: a whole moment, skipped,
- * or the last step of one that moves were combined into — `moment` being
+ * or the last step of one that several were combined into — `moment` being
  * the version with that step, and its `previous` the one left in the log.
  */
 export type UndoneChange =
@@ -59,6 +59,12 @@ export interface VersionLogSceneContext {
    * element that only followed via a hard-alignment link.
    */
   getSelectedElementIds: () => ReadonlySet<string>;
+  /**
+   * Whether the change being ingested was made by dragging a resize handle.
+   * Dragging a text element's corner and picking it a font size write the
+   * same things, so the increment alone can't say which it was.
+   */
+  isResizeGesture?: () => boolean;
 }
 
 /**
@@ -118,8 +124,9 @@ export class VersionLog {
    * What undo has taken back, most recent last — the redo stack. Undo
    * and redo are linear walks over the log: undo takes back the newest
    * active moment at or before the cursor, redo restores the most recently
-   * undone one. Taking back is a skip, except that a moment moves were
-   * combined into (`combineMoves.ts`) steps back through them first.
+   * undone one. Taking back is a skip, except that a moment several moves or
+   * resizes were combined into (`combineMoves.ts`) steps back through them
+   * first.
    *
    * Entries are validated lazily (`findRedo`) rather than kept in sync
    * with every toggle, so a moment the user reactivated by hand is just
@@ -537,7 +544,7 @@ export class VersionLog {
   /**
    * On any user action: convert the resulting durable increment from Excalidraw
    * into a `LogMoment` and prepend it, or fold it into the newest one if both
-   * only move the same thing (`combineWithHead`).
+   * only move, or only resize, the same thing (`combineWithHead`).
    */
   private ingest(increment: DurableIncrement, scene: VersionLogSceneContext) {
     // Debug
@@ -612,6 +619,7 @@ export class VersionLog {
       changedElements,
       groupSizeCache,
       scene.getSelectedElementIds(),
+      scene.isResizeGesture?.(),
     );
 
     // The classifier can empty an increment out: an increment whose only
@@ -698,11 +706,11 @@ export class VersionLog {
 
   /**
    * The head moment with `next` folded into it, if `next` only moves what
-   * the head moved (`combineMoves.ts`), or `null` if it is a moment of its
-   * own. The combined moment keeps the head's id, and the head itself as
-   * the version undo steps back to.
+   * the head moved, or resizes what it resized (`combineMoves.ts`), or
+   * `null` if it is a moment of its own. The combined moment keeps the
+   * head's id, and the head itself as the version undo steps back to.
    *
-   * A skipped head is never combined with — its move isn't in the scene the
+   * A skipped head is never combined with — its change isn't in the scene the
    * new one started from — and neither is one the last replay had to skip
    * an op of.
    */
@@ -720,7 +728,7 @@ export class VersionLog {
     ) {
       return null;
     }
-    const entries = combineMoveEntries(
+    const entries = combineMovementEntries(
       head,
       next.entries,
       next.operations,
@@ -730,7 +738,7 @@ export class VersionLog {
       return null;
     }
 
-    // a follower only the head's move carried isn't in this increment
+    // a follower only the head's gesture carried isn't in this increment
     const elements = { ...changedElements };
     for (const { elementId } of entries) {
       const element = elements[elementId] ?? scene.getElement(elementId);
@@ -743,11 +751,16 @@ export class VersionLog {
       elements,
       groupSizeCache,
       scene.getSelectedElementIds(),
+      scene.isResizeGesture?.(),
     );
-    // A move that exactly takes back the one before it leaves its element
-    // unmoved, with any followers that didn't return reading as moves of
-    // their own. The two stay apart rather than saying that.
-    if (moveTargets(operations) !== moveTargets(next.operations)) {
+    // A gesture that exactly takes back the one before it leaves its element
+    // unchanged, with any followers that didn't return reading as changes of
+    // their own, and two resizes from opposite sides can add up to a move.
+    // The two stay apart rather than saying that.
+    if (
+      movementTargets(operations, entries, scene.getElement) !==
+      movementTargets(next.operations, next.entries, scene.getElement)
+    ) {
       return null;
     }
     return {

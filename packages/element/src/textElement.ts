@@ -3,7 +3,7 @@ import {
   ARROW_LABEL_WIDTH_FRACTION,
   BOUND_TEXT_PADDING,
   DEFAULT_FONT_SIZE,
-  MIN_FONT_SIZE,
+  MIN_FONT_SIZE_VC,
   STICKY_NOTE_BODY_INSET_Y,
   STICKY_NOTE_PADDING,
   TEXT_ALIGN,
@@ -227,6 +227,88 @@ export const isAutoFitBoundText = (
 };
 
 /**
+ * The smallest a text set in `fontSize` can be made. One that is already
+ * below the minimum can't shrink, but isn't made to grow.
+ */
+export const getMinFontSize = (fontSize: number) =>
+  Math.min(MIN_FONT_SIZE_VC, fontSize);
+
+/** The text laid out at `fontSize`, wrapped to the container's width. */
+const layoutBoundTextAt = (
+  container: ExcalidrawElement,
+  textElement: ExcalidrawTextElement,
+  fontSize: number,
+  renderEnvironment?: RenderEnvironment,
+) => {
+  const font = getFontString({ ...textElement, fontSize });
+  const text = wrapText(
+    textElement.originalText,
+    font,
+    getBoundTextMaxWidth(container, textElement),
+    renderEnvironment,
+  );
+  const { width, height } = measureText(
+    text,
+    font,
+    textElement.lineHeight,
+    renderEnvironment,
+  );
+  return { fontSize, text, width, height };
+};
+
+/**
+ * The whole layout `fitBoundTextToContainer` settles on, whatever the
+ * text's own layout currently says: for a caller that has only the sizes
+ * to go by, such as a version-log replay. Where no size fits, the text is
+ * as small as it's allowed to be, and the container keeps its size.
+ */
+export const getFittedBoundTextLayout = (
+  container: ExcalidrawElement,
+  textElement: ExcalidrawTextElement,
+  renderEnvironment?: RenderEnvironment,
+) => {
+  const fit = fitBoundTextToContainer(
+    container,
+    textElement,
+    renderEnvironment,
+  );
+  const baseFontSizeVC = textElement.baseFontSizeVC ?? textElement.fontSize;
+  if (fit.kind === "refit") {
+    const { fontSize, text, width, height } = fit;
+    return { baseFontSizeVC, fontSize, text, width, height };
+  }
+  return {
+    baseFontSizeVC,
+    ...layoutBoundTextAt(
+      container,
+      textElement,
+      fit.kind === "fits" ? baseFontSizeVC : getMinFontSize(baseFontSizeVC),
+      renderEnvironment,
+    ),
+  };
+};
+
+/**
+ * The font sizes a resize that scales the label with its container gives
+ * it. The authored size scales too: the fit measures from it, and would
+ * otherwise put the label back to the size it was before the resize.
+ */
+export const getScaledBoundTextFont = (
+  container: ExcalidrawElement,
+  textElement: ExcalidrawTextElement,
+  scale: number,
+): { fontSize: number; baseFontSizeVC?: number } => {
+  const fontSize = textElement.fontSize * scale;
+  return isArrowElement(container) || isStickyNoteElement(container)
+    ? { fontSize }
+    : {
+        fontSize,
+        baseFontSizeVC:
+          (textElement.baseFontSizeVC ?? textElement.fontSize) * scale,
+      };
+};
+
+/**
  * Fit a bound text to its container by font size: shrink it when the box
  * is too small for it, and grow it back — up to the size its author
  * chose, held in `baseFontSizeVC` — when there's room again.
@@ -249,23 +331,8 @@ export const fitBoundTextToContainer = (
     textElement as ExcalidrawTextElementWithContainer,
   );
 
-  /** The text laid out at `fontSize`, wrapped to the container's width. */
-  const layoutAt = (fontSize: number) => {
-    const font = getFontString({ ...textElement, fontSize });
-    const text = wrapText(
-      textElement.originalText,
-      font,
-      maxWidth,
-      renderEnvironment,
-    );
-    const metrics = measureText(
-      text,
-      font,
-      textElement.lineHeight,
-      renderEnvironment,
-    );
-    return { fontSize, text, width: metrics.width, height: metrics.height };
-  };
+  const layoutAt = (fontSize: number) =>
+    layoutBoundTextAt(container, textElement, fontSize, renderEnvironment);
   const fits = (layout: { width: number; height: number }) =>
     layout.height <= maxHeight && layout.width <= maxWidth;
 
@@ -285,7 +352,8 @@ export const fitBoundTextToContainer = (
 
   // Even the smallest font we allow can overflow — a container narrower
   // than one unbreakable word, say. There is no fit to report.
-  const smallest = layoutAt(MIN_FONT_SIZE);
+  const minFontSize = getMinFontSize(authored);
+  const smallest = layoutAt(minFontSize);
   if (!fits(smallest)) {
     return { kind: "overflows" };
   }
@@ -293,7 +361,7 @@ export const fitBoundTextToContainer = (
   // Both dimensions shrink monotonically with the font size (a smaller
   // font is narrower, wraps to no more lines, and has a shorter line
   // box), so the largest fitting size can be bisected for.
-  let low = MIN_FONT_SIZE;
+  let low = minFontSize;
   let high = authored;
   let best = smallest;
   for (let i = 0; i < FONT_FIT_PASSES; i++) {
@@ -307,6 +375,61 @@ export const fitBoundTextToContainer = (
     }
   }
   return { kind: "refit", baseFontSizeVC: authored, ...best };
+};
+
+/** How closely `getMinExtentForBoundText` finds the limit, and how far on the
+ * fitting side of it the answer is left, so that a size built back up from it
+ * isn't put past the limit by float error. */
+const MIN_EXTENT_SLACK = 0.01;
+
+/**
+ * The smallest a container can be made along `axis` with its label still
+ * fitting at some font size, if it is `otherExtent` along the other axis.
+ * Never more than the container's own extent: one whose label fits at no
+ * size already can't get smaller, but isn't asked to grow. 0 where there is
+ * no label the fit is responsible for.
+ */
+export const getMinExtentForBoundText = (
+  container: ExcalidrawElement,
+  axis: "x" | "y",
+  otherExtent: number,
+  elementsMap: ElementsMap,
+): number => {
+  const textElement = getBoundTextElement(container, elementsMap);
+  if (!textElement?.text || !isAutoFitBoundText(textElement, elementsMap)) {
+    return 0;
+  }
+  const minFontSize = getMinFontSize(
+    textElement.baseFontSizeVC ?? textElement.fontSize,
+  );
+  const fitsAt = (extent: number) => {
+    const box = {
+      ...container,
+      width: axis === "x" ? extent : otherExtent,
+      height: axis === "x" ? otherExtent : extent,
+    };
+    const { width, height } = layoutBoundTextAt(box, textElement, minFontSize);
+    return (
+      width <= getBoundTextMaxWidth(box, textElement) &&
+      height <= getBoundTextMaxHeight(box, textElement)
+    );
+  };
+
+  const current = axis === "x" ? container.width : container.height;
+  if (!fitsAt(current)) {
+    return current;
+  }
+  let low = 0;
+  let high = current;
+  while (high - low > MIN_EXTENT_SLACK) {
+    const mid = (low + high) / 2;
+    if (fitsAt(mid)) {
+      high = mid;
+    } else {
+      low = mid;
+    }
+  }
+  return Math.min(high + MIN_EXTENT_SLACK, current);
 };
 
 export const handleBindTextResize = (
@@ -347,8 +470,12 @@ export const handleBindTextResize = (
     const maxWidth = getBoundTextMaxWidth(container, textElement);
     const maxHeight = getBoundTextMaxHeight(container, textElement);
     let containerHeight = container.height;
+    // Upstream rewraps only when the width can have changed. A text this
+    // function fits has to be laid out again whatever the handle: an
+    // earlier frame may have left it at a smaller size.
     if (
       shouldMaintainAspectRatio ||
+      !isArrowElement(container) ||
       (transformHandleType !== "n" && transformHandleType !== "s")
     ) {
       if (text) {
@@ -372,9 +499,10 @@ export const handleBindTextResize = (
     // Refit the text to the box rather than letting it push the box back
     // out. Runs on every resize, not just the overflowing ones, so that
     // a text shrunk earlier grows again as the container is enlarged.
-    // Skipped when the gesture already rescales the font (aspect-ratio
-    // drags) and for arrow labels, whose box isn't a size the user sets.
-    if (!shouldMaintainAspectRatio && !isArrowElement(container)) {
+    // Aspect-ratio drags included, which have scaled the authored size by
+    // now (`getScaledBoundTextFont`), but not arrow labels, whose box
+    // isn't a size the user sets.
+    if (!isArrowElement(container)) {
       const fit = fitBoundTextToContainer(
         container,
         textElement,

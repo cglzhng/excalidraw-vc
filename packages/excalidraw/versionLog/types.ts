@@ -46,7 +46,22 @@ export interface ArrowGeometryChange {
   afterOrigin: [number, number] | null;
 }
 
-export type LogEntryType = "create" | "update" | "delete";
+/** How a text element is laid out in its box. */
+export interface TextLayout {
+  /** as wrapped, unlike the element's `originalText` */
+  text: string;
+  fontSize: number;
+  /** whether the box fits the text, rather than the text wrapping to it */
+  autoResize: boolean;
+}
+
+/** A text element's layout on either side of a resize. */
+export interface TextLayoutChange {
+  before: TextLayout;
+  after: TextLayout;
+}
+
+export type LogEntryType ="create" | "update" | "delete";
 
 /**
  * A child of a `GroupNode`: either another group (nested) or a leaf
@@ -210,6 +225,12 @@ export type LogOperation =
        */
       center: readonly [number, number] | null;
       transform: TransformMatrix;
+      /**
+       * A text element's layout, which resizing it changes along with its
+       * box. Left out for a label the fork fits, whose layout replay
+       * derives, unless the resize scaled the size its author picked.
+       */
+      textLayout?: TextLayoutChange;
       consequentOps?: ConsequentOp[];
     }
   | {
@@ -220,6 +241,8 @@ export type LogOperation =
       scaleY: number;
       center: readonly [number, number] | null;
       transform: TransformMatrix;
+      /** The text members' layouts, by element id, as `resize` has its own. */
+      textLayouts?: Record<string, TextLayoutChange>;
       consequentOps?: ConsequentOp[];
     }
   | {
@@ -668,17 +691,18 @@ export interface LogMoment {
   counts: { create: number; update: number; delete: number };
   /**
    * The unclassified entries `operations` came from, kept so a further move
-   * of the same thing can be combined into this moment (`combineMoves.ts`).
+   * or resize of the same thing can be combined into this moment
+   * (`combineMoves.ts`).
    */
   entries: readonly LogEntry[];
   /**
-   * This moment as it was before the last move was combined into it, under
-   * the same id. Undo steps back to it (`VersionLog.undo`).
+   * This moment as it was before the last move or resize was combined into
+   * it, under the same id. Undo steps back to it (`VersionLog.undo`).
    */
   previous?: LogMoment;
   /**
    * The original store delta this moment was derived from — the latest, for
-   * one that moves were combined into, where `entries` has the whole change.
+   * one that several were combined into, where `entries` has the whole change.
    * Unused but retained for debugging.
    */
   delta: StoreDelta;

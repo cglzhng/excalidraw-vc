@@ -36,16 +36,18 @@ const SHORT_ID_PATTERN = /^([A-Z]+)(\d+)$/;
 /**
  * Give every element in `elements` a short id, in place.
  *
+ * `issued` is every name given out so far, by element id, and is added to
+ * here. It holds elements that are no longer in the scene at all, deleted
+ * or otherwise — a replay leaves out whatever a skipped moment created —
+ * so a name is never recycled: a version-log entry naming `R3` would
+ * otherwise start pointing at whatever rectangle was drawn after the first
+ * `R3` went. An element that comes back gets the name it had.
+ *
  * Two elements can arrive holding the same short id — paste and
  * duplicate copy the field along with everything else — so a name is
  * only kept by the first element to claim it; the rest are re-issued.
  * That check is why this runs over the whole scene rather than only over
  * what is being added.
- *
- * Counters start above the highest name already in use, **including
- * deleted elements**, so a name is never recycled: a version-log entry
- * naming `R3` would otherwise start pointing at whatever rectangle was
- * drawn after the first `R3` was deleted.
  *
  * Written in place rather than through `newElementWith` deliberately.
  * The name is a label for an element that already exists, not an edit to
@@ -53,7 +55,10 @@ const SHORT_ID_PATTERN = /^([A-Z]+)(\d+)$/;
  * surface as a change in the log (`shortId` is in `TRACKING_PROPS` for
  * the same reason).
  */
-export const assignShortIds = (elements: readonly ExcalidrawElement[]) => {
+export const assignShortIds = (
+  elements: readonly ExcalidrawElement[],
+  issued: Map<ExcalidrawElement["id"], string>,
+) => {
   const claimed = new Set<string>();
   const nextNumber = new Map<string, number>();
 
@@ -69,10 +74,20 @@ export const assignShortIds = (elements: readonly ExcalidrawElement[]) => {
     }
   };
 
+  for (const shortId of issued.values()) {
+    claim(shortId);
+  }
+
   const needsOne: ExcalidrawElement[] = [];
   for (const element of elements) {
-    if (element.shortId && !claimed.has(element.shortId)) {
+    const known = issued.get(element.id);
+    if (known) {
+      if (element.shortId !== known) {
+        Object.assign(element, { shortId: known });
+      }
+    } else if (element.shortId && !claimed.has(element.shortId)) {
       claim(element.shortId);
+      issued.set(element.id, element.shortId);
     } else {
       needsOne.push(element);
     }
@@ -86,6 +101,7 @@ export const assignShortIds = (elements: readonly ExcalidrawElement[]) => {
     }
     const shortId = `${prefix}${number}`;
     claim(shortId);
+    issued.set(element.id, shortId);
     Object.assign(element, { shortId });
   }
 };

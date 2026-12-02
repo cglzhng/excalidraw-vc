@@ -19,7 +19,12 @@ import {
   rescalePointsInElement,
   resizeSingleElement,
 } from "@excalidraw/element";
-import { getBoundTextElement, handleBindTextResize } from "@excalidraw/element";
+import {
+  getBoundTextElement,
+  getScaledBoundTextFont,
+  handleBindTextResize,
+  isAutoFitBoundText,
+} from "@excalidraw/element";
 
 import { isTextElement } from "@excalidraw/element";
 
@@ -95,7 +100,9 @@ const resizeElementInGroup = (
 
   if (
     isTextElement(latestElement) &&
-    isStickyNoteBoundText(latestElement, elementsMap)
+    (isStickyNoteBoundText(latestElement, elementsMap) ||
+      // VERSION-LOG: likewise a label the fork fits to its container
+      isAutoFitBoundText(latestElement, elementsMap))
   ) {
     // a group unit lists the note's label too; the note's layout owns it
     // entirely (a direct scale here would overwrite the fitted size)
@@ -127,13 +134,13 @@ const resizeElementInGroup = (
     originalElementsMap,
   );
   if (boundTextElement) {
-    const newFontSize = boundTextElement.fontSize * scale;
     updateBoundElements(latestElement, scene, { renderEnvironment });
     const latestBoundTextElement = elementsMap.get(boundTextElement.id);
     if (latestBoundTextElement && isTextElement(latestBoundTextElement)) {
-      scene.mutateElement(latestBoundTextElement, {
-        fontSize: newFontSize,
-      });
+      scene.mutateElement(
+        latestBoundTextElement,
+        getScaledBoundTextFont(latestElement, boundTextElement, scale),
+      );
       handleBindTextResize(
         latestElement,
         scene,

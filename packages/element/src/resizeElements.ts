@@ -8,7 +8,6 @@ import {
 } from "@excalidraw/math";
 
 import {
-  MIN_FONT_SIZE,
   SHIFT_LOCKING_ANGLE,
   STICKY_NOTE_MIN_SIZE,
   getSizeFromPoints,
@@ -50,6 +49,9 @@ import {
   getBoundTextMaxWidth,
   computeBoundTextPosition,
   fitBoundTextToContainer,
+  getMinFontSize,
+  getScaledBoundTextFont,
+  isAutoFitBoundText,
 } from "./textElement";
 import {
   getMinTextElementWidth,
@@ -363,10 +365,11 @@ export const transformElements = (
             handle: transformHandleType,
             shouldResizeFromCenter,
             minDriverExtent: MIN_RESIZE_EXTENT,
+            scalesDriverLabel: shouldMaintainAspectRatio,
           },
         );
         let heldAtMinimum = { x: false, y: false };
-        resizeSingleElement(
+        const resized = resizeSingleElement(
           nextWidth,
           nextHeight,
           latestElement,
@@ -406,25 +409,28 @@ export const transformElements = (
         // new size broke. Handed the gesture rather than left to measure
         // it: alignment may move the edge this handle holds, and reading
         // the driver's own geometry back would mistake that for the
-        // gesture (see `ResizeIntent`).
-        propagateAlignmentsAfterResize(
-          originalElements,
-          new Set([elementId]),
-          scene,
-          // A rotated element's bounds are not its width and height, so a
-          // proposed length says nothing about how far its bounds moved.
-          // Those seeds stay measured, as they were before.
-          latestElement.angle === 0
-            ? {
-                opts: {
-                  handle: transformHandleType,
-                  shouldResizeFromCenter,
-                  allEdgesMove: false,
-                },
-                length: { x: nextWidth, y: nextHeight },
-              }
-            : undefined,
-        );
+        // gesture (see `ResizeIntent`). A frame that resized nothing moves
+        // no partners either.
+        if (resized) {
+          propagateAlignmentsAfterResize(
+            originalElements,
+            new Set([elementId]),
+            scene,
+            // A rotated element's bounds are not its width and height, so a
+            // proposed length says nothing about how far its bounds moved.
+            // Those seeds stay measured, as they were before.
+            latestElement.angle === 0
+              ? {
+                  opts: {
+                    handle: transformHandleType,
+                    shouldResizeFromCenter,
+                    allEdgesMove: false,
+                  },
+                  length: { x: resized.width, y: resized.height },
+                }
+              : undefined,
+          );
+        }
       }
     }
     if (isTextElement(element)) {
@@ -686,6 +692,8 @@ export const measureFontSizeFromWidth = (
   element: NonDeleted<ExcalidrawTextElement>,
   elementsMap: ElementsMap,
   nextWidth: number,
+  /** the size at the start of the gesture */
+  origFontSize: number = element.fontSize,
 ): { size: number } | null => {
   // We only use width to scale font on resize
   let width = element.width;
@@ -698,13 +706,34 @@ export const measureFontSizeFromWidth = (
     }
   }
   const nextFontSize = element.fontSize * (nextWidth / width);
-  if (nextFontSize < MIN_FONT_SIZE) {
+  if (nextFontSize < getMinFontSize(origFontSize)) {
     return null;
   }
 
   return {
     size: nextFontSize,
   };
+};
+
+/**
+ * Whether a resize would leave `container` too small for its label at any
+ * size the label is allowed to be, so that the label would push the box back
+ * out. One that was too small to begin with isn't held to it, or it couldn't
+ * be resized at all.
+ */
+const outgrowsContainer = (
+  container: ExcalidrawElement,
+  label: ExcalidrawTextElement,
+  size: { width: number; height: number },
+  font: { fontSize?: number; baseFontSizeVC?: number },
+  renderEnvironment?: RenderEnvironment,
+) => {
+  const overflows = (box: ExcalidrawElement, text: ExcalidrawTextElement) =>
+    fitBoundTextToContainer(box, text, renderEnvironment).kind === "overflows";
+  return (
+    overflows({ ...container, ...size }, { ...label, ...font }) &&
+    !overflows(container, label)
+  );
 };
 
 export const resizeSingleTextElement = (
@@ -730,7 +759,12 @@ export const resizeSingleTextElement = (
 
   const metricsWidth = element.width * (nextHeight / element.height);
 
-  const metrics = measureFontSizeFromWidth(element, elementsMap, metricsWidth);
+  const metrics = measureFontSizeFromWidth(
+    element,
+    elementsMap,
+    metricsWidth,
+    origElement.fontSize,
+  );
   if (metrics === null) {
     return;
   }
@@ -1162,6 +1196,8 @@ const getResizedOrigin = (
   }
 };
 
+/** Returns the size the element was given, which its own minimum can make
+ * larger than the one asked for, or null where the element was left alone. */
 export const resizeSingleElement = (
   nextWidth: number,
   nextHeight: number,
@@ -1185,9 +1221,9 @@ export const resizeSingleElement = (
      * sticky note's — held above the size asked for */
     onHeldAtMinimum?: (held: { x: boolean; y: boolean }) => void;
   } = {},
-) => {
+): { width: number; height: number } | null => {
   if (isTextElement(latestElement) && isTextElement(origElement)) {
-    return resizeSingleTextElement(
+    resizeSingleTextElement(
       origElement,
       latestElement,
       scene,
@@ -1197,6 +1233,7 @@ export const resizeSingleElement = (
       nextHeight,
       renderEnvironment,
     );
+    return { width: nextWidth, height: nextHeight };
   }
 
   // Constraints and font scaling use magnitudes. Keep the signs for the
@@ -1248,15 +1285,18 @@ export const resizeSingleElement = (
     }
   }
 
-  let boundTextFont: { fontSize?: number } = {};
+  let boundTextFont: { fontSize?: number; baseFontSizeVC?: number } = {};
   if (boundTextElement && !isResizingStickyNote) {
     const stateOfBoundTextElementAtResize = originalElementsMap.get(
       boundTextElement.id,
     ) as typeof boundTextElement | undefined;
     if (stateOfBoundTextElementAtResize) {
-      boundTextFont = {
-        fontSize: stateOfBoundTextElementAtResize.fontSize,
-      };
+      // both sizes, since an earlier frame may have scaled them
+      boundTextFont = getScaledBoundTextFont(
+        latestElement,
+        stateOfBoundTextElementAtResize,
+        1,
+      );
     }
     if (shouldMaintainAspectRatio) {
       const updatedElement = {
@@ -1265,17 +1305,47 @@ export const resizeSingleElement = (
         height: nextHeight,
       };
 
-      const nextFont = measureFontSizeFromWidth(
-        boundTextElement,
-        elementsMap,
-        getBoundTextMaxWidth(updatedElement, boundTextElement),
-      );
-      if (nextFont === null) {
-        return;
+      if (
+        stateOfBoundTextElementAtResize &&
+        isAutoFitBoundText(boundTextElement, elementsMap)
+      ) {
+        // From the state at the start rather than the last frame's, whose
+        // size is a fit and so not one to keep scaling.
+        boundTextFont = getScaledBoundTextFont(
+          latestElement,
+          stateOfBoundTextElementAtResize,
+          getBoundTextMaxWidth(updatedElement, boundTextElement) /
+            getBoundTextMaxWidth(origElement, stateOfBoundTextElementAtResize),
+        );
+        const minFontSize = getMinFontSize(
+          stateOfBoundTextElementAtResize.fontSize,
+        );
+        if (
+          !(boundTextFont.fontSize! >= minFontSize) ||
+          outgrowsContainer(
+            origElement,
+            stateOfBoundTextElementAtResize,
+            { width: nextWidth, height: nextHeight },
+            boundTextFont,
+            renderEnvironment,
+          )
+        ) {
+          return null;
+        }
+      } else {
+        const nextFont = measureFontSizeFromWidth(
+          boundTextElement,
+          elementsMap,
+          getBoundTextMaxWidth(updatedElement, boundTextElement),
+          stateOfBoundTextElementAtResize?.fontSize,
+        );
+        if (nextFont === null) {
+          return null;
+        }
+        boundTextFont = {
+          fontSize: nextFont.size,
+        };
       }
-      boundTextFont = {
-        fontSize: nextFont.size,
-      };
     } else {
       // Below a certain size no font this text is allowed to use fits,
       // and `handleBindTextResize` would fall back to growing the box —
@@ -1291,8 +1361,11 @@ export const resizeSingleElement = (
         fitBoundTextToContainer(probe, boundTextElement, renderEnvironment)
           .kind === "overflows"
       ) {
-        nextWidth = latestElement.width;
-        nextHeight = latestElement.height;
+        onHeldAtMinimum?.({
+          x: latestElement.width > requestedWidth,
+          y: latestElement.height > requestedHeight,
+        });
+        return null;
       }
     }
   }
@@ -1376,8 +1449,8 @@ export const resizeSingleElement = (
   ) {
     const fontSize =
       (Math.abs(nextWidth) / latestElement.width) * boundTextElement.fontSize;
-    if (fontSize < MIN_FONT_SIZE) {
-      return;
+    if (fontSize < getMinFontSize(boundTextElement.fontSize)) {
+      return null;
     }
     boundTextFont.fontSize = fontSize;
   }
@@ -1436,9 +1509,7 @@ export const resizeSingleElement = (
       });
     } else {
       if (boundTextElement && boundTextFont != null) {
-        scene.mutateElement(boundTextElement, {
-          fontSize: boundTextFont.fontSize,
-        });
+        scene.mutateElement(boundTextElement, boundTextFont);
       }
       handleBindTextResize(
         latestElement,
@@ -1452,7 +1523,9 @@ export const resizeSingleElement = (
     }
 
     updateBoundElements(latestElement, scene, { renderEnvironment });
+    return { width: nextWidth, height: nextHeight };
   }
+  return null;
 };
 
 export const getNextSingleWidthAndHeightFromPointer = (
@@ -1871,7 +1944,7 @@ export const resizeMultipleElements = (
         points?: ExcalidrawLinearElement["points"];
         fontSize?: ExcalidrawTextElement["fontSize"];
         scale?: ExcalidrawImageElement["scale"];
-        boundTextFontSize?: ExcalidrawTextElement["fontSize"];
+        boundTextFont?: ReturnType<typeof getScaledBoundTextFont>;
         startBinding?: ExcalidrawElbowArrowElement["startBinding"];
         endBinding?: ExcalidrawElbowArrowElement["endBinding"];
         fixedSegments?: ExcalidrawElbowArrowElement["fixedSegments"];
@@ -1996,14 +2069,25 @@ export const resizeMultipleElements = (
 
       // sticky notes derive their label's size from the layout below
       if (boundTextElement && !isStickyNoteElement(orig)) {
-        if (keepAspectRatio) {
-          const newFontSize = boundTextElement.fontSize * scale;
-          if (newFontSize < MIN_FONT_SIZE) {
-            return;
-          }
-          update.boundTextFontSize = newFontSize;
-        } else {
-          update.boundTextFontSize = boundTextElement.fontSize;
+        update.boundTextFont = getScaledBoundTextFont(
+          orig,
+          boundTextElement,
+          keepAspectRatio ? scale : 1,
+        );
+        if (
+          (keepAspectRatio &&
+            update.boundTextFont.fontSize <
+              getMinFontSize(boundTextElement.fontSize)) ||
+          (isAutoFitBoundText(boundTextElement, elementsMap) &&
+            outgrowsContainer(
+              orig,
+              boundTextElement,
+              { width, height },
+              update.boundTextFont,
+              renderEnvironment,
+            ))
+        ) {
+          return;
         }
       }
 
@@ -2021,7 +2105,7 @@ export const resizeMultipleElements = (
 
     for (const {
       element,
-      update: { boundTextFontSize, ...update },
+      update: { boundTextFont, ...update },
     } of elementsAndUpdates) {
       const { angle } = update;
 
@@ -2058,11 +2142,11 @@ export const resizeMultipleElements = (
       const boundTextElement = getBoundTextElement(element, elementsMap);
       if (
         boundTextElement &&
-        boundTextFontSize &&
+        boundTextFont &&
         !isStickyNoteElement(element)
       ) {
         scene.mutateElement(boundTextElement, {
-          fontSize: boundTextFontSize,
+          ...boundTextFont,
           angle: isLinearElement(element) ? undefined : angle,
         });
         handleBindTextResize(

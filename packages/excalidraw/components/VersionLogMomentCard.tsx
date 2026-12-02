@@ -80,7 +80,9 @@ const formatValue = (v: unknown): string => {
     return "null";
   }
   if (typeof v === "string") {
-    return v.length > 40 ? `${v.slice(0, 37)}…` : v;
+    // a line break would otherwise show as a space
+    const line = v.replace(/\n/g, "↵");
+    return line.length > 40 ? `${line.slice(0, 37)}…` : line;
   }
   if (typeof v === "number") {
     return Number.isInteger(v) ? String(v) : v.toFixed(2);
@@ -130,15 +132,16 @@ const formatElementLabel = (
 ): string => shortId ?? elementType ?? "element";
 
 /**
- * Look an element's short id up by its real id, deleted ones included —
- * a `delete` op names an element that is, by then, gone from the canvas
- * but still in the scene.
+ * Look an element's short id up by its real id, whether or not it is still
+ * in the scene: a `delete` op names an element gone from the canvas, and
+ * ops on one whose creation is skipped name an element the replay left out
+ * of the scene altogether.
  */
 export const useShortIdOf = () => {
   const app = useApp();
   return useCallback(
     (elementId: string): string | undefined =>
-      app.scene.getElementsMapIncludingDeleted().get(elementId)?.shortId,
+      app.scene.getShortId(elementId),
     [app],
   );
 };
@@ -408,6 +411,14 @@ export const renderOpContent = (
           {Math.round(op.from.width)}×{Math.round(op.from.height)} →{" "}
           {Math.round(op.to.width)}×{Math.round(op.to.height)}
           <br />({formatValue(op.scaleX)}, {formatValue(op.scaleY)})
+          {op.textLayout &&
+            op.textLayout.before.fontSize !== op.textLayout.after.fontSize && (
+              <>
+                <br />
+                font size: {formatValue(op.textLayout.before.fontSize)} →{" "}
+                {formatValue(op.textLayout.after.fontSize)}
+              </>
+            )}
         </>
       );
     case "resize-group":
