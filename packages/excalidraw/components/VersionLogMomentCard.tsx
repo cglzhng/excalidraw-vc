@@ -198,7 +198,7 @@ const ConsequenceIcon: React.FC<{ reason: ConsequenceReason }> = ({
 }) => {
   const { theme } = useExcalidrawAppState();
   // the canvas indicator palette (`indicatorHelpers.ts`)
-  const alignment = theme === THEME.DARK ? "#ffa8a8" : "#e03131";
+  const alignment = theme === THEME.DARK ? "#a8a5ff" : "#6965db";
   const binding = "#5e5ad8";
   const disc = "#ffffff";
 

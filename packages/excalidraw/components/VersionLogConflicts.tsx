@@ -4,10 +4,11 @@
  * Shown while a toggle has left later ops without a referent (see
  * `AppState.versionLogResolution`). The stand-ins themselves are picked
  * on the canvas; the bar says which element went missing, and
- * holds a three-way switch per missing referent — Show before (the
- * canvas as Cancel would leave it), Skip, or Reassign, the only one in
- * which the canvas takes a pick — plus Cancel and Apply, which waits for
- * every Reassign to have its stand-in.
+ * holds a switch per missing referent — Show before (the canvas as
+ * Cancel would leave it), Skip, Leave dangling (offered where the missing
+ * element had alignments), or Reassign, the only one in which the canvas
+ * takes a pick — plus Cancel and Apply, which waits for every Reassign to
+ * have its stand-in.
  * With several missing referents, one chip each switches which one the
  * canvas is picking for.
  */
@@ -20,9 +21,11 @@ import { useShortIdOf } from "./VersionLogMomentCard";
 import { useUIAppState } from "../context/ui-appState";
 import {
   canApplyResolution,
+  canLeaveDangling,
   getActiveConflict,
   getConflictMode,
 } from "../versionLog/conflictPicking";
+import { isDanglingAlignment } from "../versionLog/brokenAlignments";
 import { describeDroppedAlignment } from "../versionLog/placement";
 import type {
   ConflictMode,
@@ -43,6 +46,12 @@ const MODES: readonly { mode: ConflictMode; label: string; title: string }[] =
       mode: "skip",
       label: "Skip",
       title: "Drop the moments that depend on the missing element",
+    },
+    {
+      mode: "dangle",
+      label: "Leave dangling",
+      title:
+        "Skip those moments but keep their alignments to the missing element, drawn as broken until released",
     },
     {
       mode: "reassign",
@@ -93,6 +102,8 @@ export const VersionLogConflicts: React.FC = () => {
                     ? `→ ${nameOf(standIn)}`
                     : session.reassigning[c.referentId]
                     ? "→ ?"
+                    : session.dangling[c.referentId]
+                    ? "dangling"
                     : "skipped"}
                   </span>
                 </button>
@@ -102,7 +113,7 @@ export const VersionLogConflicts: React.FC = () => {
         )}
         {conflict && (
           <div className="VersionLogConflicts__help">
-            {helpText(referentName(conflict))}
+            {helpText(referentName(conflict), canLeaveDangling(conflict))}
           </div>
         )}
         {warnings.map((warning) => (
@@ -112,7 +123,9 @@ export const VersionLogConflicts: React.FC = () => {
         ))}
         {conflict && (
           <div className="VersionLogConflicts__buttons">
-            {MODES.map(({ mode, label, title }) => {
+            {MODES.filter(
+              ({ mode }) => mode !== "dangle" || canLeaveDangling(conflict),
+            ).map(({ mode, label, title }) => {
               const chosen = getConflictMode(session, conflict.referentId);
               return (
                 <button
@@ -180,8 +193,10 @@ export const VersionLogConflictFrame: React.FC<{
  * What went missing and what can be done about it — the same whatever
  * the switch says; the switch and the canvas show the rest.
  */
-const helpText = (missing: string): string =>
-  `${missing} is missing. Moments that depend on ${missing} could not be applied.\nYou can choose to skip them or re-assign those moments to another element.`;
+const helpText = (missing: string, aligned: boolean): string =>
+  `${missing} is missing. Moments that depend on ${missing} could not be applied.\nYou can choose to skip them${
+    aligned ? `, leave their alignments to ${missing} dangling,` : ""
+  } or re-assign those moments to another element.`;
 
 /** What the replay under these decisions couldn't keep, one line each. An
  * alignment dropped the same way by several ops is said once. */
@@ -192,11 +207,20 @@ const replayWarnings = (
   const lines = new Set(
     dropped.map((d) => describeDroppedAlignment(d, nameOf, "applied")),
   );
-  if (broken.length > 0) {
+  const dangling = broken.filter(isDanglingAlignment).length;
+  const drifted = broken.length - dangling;
+  if (drifted > 0) {
     lines.add(
-      broken.length === 1
+      drifted === 1
         ? "1 alignment no longer holds after later Moments."
-        : `${broken.length} alignments no longer hold after later Moments.`,
+        : `${drifted} alignments no longer hold after later Moments.`,
+    );
+  }
+  if (dangling > 0) {
+    lines.add(
+      dangling === 1
+        ? "1 alignment is left dangling."
+        : `${dangling} alignments are left dangling.`,
     );
   }
   return Array.from(lines);

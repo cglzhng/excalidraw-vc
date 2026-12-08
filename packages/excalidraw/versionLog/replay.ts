@@ -32,34 +32,50 @@ import {
   orderByFractionalIndex,
 } from "@excalidraw/element";
 
-import type { BoundElement, ExcalidrawElement } from "@excalidraw/element/types";
+import type {
+  AlignmentEdge,
+  BoundElement,
+  ElementsMap,
+  ExcalidrawElement,
+} from "@excalidraw/element/types";
 
 import { applyOpsToScene } from "./applyOps";
 import { fitLabels } from "./fitLabels";
 import {
+  alignmentReach,
   followAlignments,
   isFollowedOp,
   ownElementIds,
   withoutAlignmentFollowers,
 } from "./followAlignments";
 import { followBindings } from "./followBindings";
-import { alignmentReferences, placeStandInsDropping } from "./placement";
+import {
+  alignmentReferences,
+  linesUpWithAlignment,
+  placeStandInsDropping,
+  retargetStandInEdges,
+  STAND_IN_MARGIN,
+} from "./placement";
 import { applyRemapsToOp } from "./remap";
 import {
   collectElementIdsFromGroupNode,
+  danglingReferents,
   getOperationElementIds,
   isMovementOp,
 } from "./types";
 
-import type { SceneSnapshot } from "./applyOps";
+import type { Link, LinkMap, SceneSnapshot } from "./applyOps";
 import type { DroppedAlignment } from "./placement";
 import type {
+  ConsequentOp,
   LogMoment,
   LogOperation,
   PendingConflict,
   Remap,
 } from "./types";
 import type { VersionLog } from "./VersionLog";
+
+type AlignmentOp = Extract<LogOperation, { kind: "alignment" }>;
 
 export interface ReplayResult {
   snapshot: SceneSnapshot;
@@ -106,6 +122,10 @@ export const replayActiveOps = (
   const moments = log.getMoments();
   const inactive = log.getInactiveMomentIds();
   const remaps = log.getRemaps();
+  const dangling = {
+    log: danglingReferents(remaps),
+    tentative: danglingReferents(remaps, tentative),
+  };
 
   // Cursor index. If unset, treat as head (newest = index 0). Empty
   // log was handled by the baseline === null guard above.
@@ -123,6 +143,11 @@ export const replayActiveOps = (
   // multiple ops referencing the same dead group/element collapse
   // into a single user decision.
   const conflictMap = new Map<string, PendingConflict>();
+  // per missing element, the alignment ops that lost it, which its stand-in
+  // has to line up with one of once the walk is done
+  const alignmentOps = new Map<string, AlignmentOp[]>();
+  // the links stand-ins take over, held back to the end of the walk
+  const deferred: StandInAlignment[] = [];
   const dropped: DroppedAlignment[] = [];
 
   // Elements the log, or an earlier replay of it, ever changed. These are
@@ -133,9 +158,6 @@ export const replayActiveOps = (
   // elements that no op here re-writes, and those still need to dominate
   // the snapshot.
   const inPlay = new Set(log.getTouchedElementIds());
-  // Elements a placement moved to their stand-in, whose later moves and
-  // resizes apply as changes so they don't take it back (`applyOpToScene`).
-  const displaced = new Set<string>();
 
   // Walk oldest-first (high array index → low). Stop after applying
   // the cursor's moment.
@@ -152,13 +174,18 @@ export const replayActiveOps = (
       snapshot,
       remaps,
       tentative,
+      dangling,
       skipped,
       conflictMap,
-      dropped,
+      alignmentOps,
+      deferred,
       inPlay,
-      displaced,
     );
   }
+  for (const standInAlignment of deferred) {
+    applyStandInAlignment(standInAlignment, snapshot, dropped, inPlay);
+  }
+  limitToAlignmentFits(conflictMap, alignmentOps, snapshot);
 
   for (const id of syncBoundElements(snapshot)) {
     inPlay.add(id);
@@ -274,11 +301,14 @@ const applyMomentTracked = (
   snapshot: SceneSnapshot,
   remaps: ReadonlyMap<string, Remap>,
   tentative: ReadonlyMap<string, Remap>,
+  /** the referents left dangling by the log's remaps, and by those with
+   * the session's on top */
+  dangling: { log: ReadonlySet<string>; tentative: ReadonlySet<string> },
   skipped: Set<LogOperation>,
   conflictMap: Map<string, PendingConflict>,
-  dropped: DroppedAlignment[],
+  alignmentOps: Map<string, AlignmentOp[]>,
+  deferred: StandInAlignment[],
   inPlay: Set<string>,
-  displaced: Set<string>,
 ): void => {
   // The scene as the Moment found it, which its alignment followers are
   // solved against once its ops have run (`followAlignments.ts`), and the
@@ -288,33 +318,64 @@ const applyMomentTracked = (
     : null;
   const drivers = new Set<string>();
   const strippedFollowers = new Set<string>();
+  // followers taken out of an op that something it moved is missing from,
+  // which `promoteOrphanedFollowers` may hand back
+  const orphanCandidates: ConsequentOp[] = [];
 
-  for (const op of moment.operations) {
+  // A dropped movement hands what moved with it to the ops after it
+  // (`survivingMovement`), which run as though they were the Moment's own.
+  const ops = [...moment.operations];
+  const survivors = new Set<LogOperation>();
+  const dropMovement = (op: LogOperation, at: number) => {
+    skipped.add(op);
+    if (!survivors.has(op)) {
+      const surviving = survivingMovement(op, snapshot);
+      surviving.forEach((s) => survivors.add(s));
+      ops.splice(at + 1, 0, ...surviving);
+    }
+  };
+
+  for (let i = 0; i < ops.length; i++) {
+    const op = ops[i];
     const remap = applyRemapsToOp(op, remaps);
     if (remap.status === "skip") {
       // User explicitly chose to skip everything that touched this
       // referent. Mark the (original) op for the panel's warning row
       // and move on — no conflict.
-      skipped.add(op);
+      if (isMovementOp(op)) {
+        dropMovement(op, i);
+      } else {
+        skipped.add(op);
+      }
       continue;
     }
 
     // For group-keyed transforms, the captured `elementIds` is the
     // ORIGINAL member set. After a group remap (G1 → G2) those ids
     // are stale — apply the transform to the live members of G2 in
-    // the current snapshot instead.
-    let finalOp = resolveLiveGroupMembers(remap.op, snapshot);
+    // the current snapshot instead. A survivor names only live elements
+    // already, whether or not they still bear the group.
+    let finalOp = survivors.has(op)
+      ? remap.op
+      : resolveLiveGroupMembers(remap.op, snapshot);
 
-    const missing = enumerateMissingReferents(finalOp, snapshot);
+    const missing = survivors.has(op)
+      ? []
+      : enumerateMissingReferents(finalOp, snapshot, dangling.log);
     // a movement of something missing is dropped, not asked about: no
     // stand-in would take it (`isMovementOp`)
     if (missing.length > 0 && isMovementOp(finalOp)) {
-      skipped.add(op);
+      dropMovement(op, i);
       continue;
     }
     if (missing.length > 0) {
       for (const ref of missing) {
         recordConflict(op, finalOp, ref, snapshot, conflictMap);
+        if (finalOp.kind === "alignment" && ref.kind === "element") {
+          const ops = alignmentOps.get(ref.id) ?? [];
+          ops.push(finalOp);
+          alignmentOps.set(ref.id, ops);
+        }
       }
       // A session's decision stands in for the user's answer only once
       // it covers every referent this op is missing.
@@ -328,7 +389,10 @@ const applyMomentTracked = (
         continue;
       }
       finalOp = resolveLiveGroupMembers(decided.op, snapshot);
-      if (enumerateMissingReferents(finalOp, snapshot).length > 0) {
+      if (
+        enumerateMissingReferents(finalOp, snapshot, dangling.tentative)
+          .length > 0
+      ) {
         skipped.add(op);
         continue;
       }
@@ -339,6 +403,12 @@ const applyMomentTracked = (
     if (isFollowedOp(finalOp)) {
       ownElementIds(finalOp).forEach((id) => drivers.add(id));
       const derived = withoutAlignmentFollowers(finalOp, snapshot);
+      if (getOperationElementIds(op).some((id) => !isLive(snapshot, id))) {
+        const kept = new Set(derived.op.consequentOps ?? []);
+        orphanCandidates.push(
+          ...(finalOp.consequentOps ?? []).filter((c) => !kept.has(c)),
+        );
+      }
       finalOp = derived.op;
       derived.stripped.forEach((id) => strippedFollowers.add(id));
     }
@@ -348,25 +418,14 @@ const applyMomentTracked = (
       inPlay.add(id);
     }
 
-    // A reassigned alignment names a stand-in in links that were true of
-    // the missing element, so its new partners are moved to where they hold
-    // against it before they're written (`placement.ts`). Whatever can't be
-    // placed is dropped and the rest kept: nothing an alignment asks of a
-    // stand-in stops it being chosen.
+    // A reassigned alignment's links to its stand-ins wait for the end of
+    // the walk (`applyStandInAlignment`); the rest of it applies here.
     if (op.kind === "alignment" && finalOp.kind === "alignment") {
       const standIns = alignmentStandIns(op, finalOp, remaps, tentative);
-      if (standIns.length > 0) {
-        const placed = placeStandInsDropping(finalOp, standIns, snapshot);
-        finalOp = placed.op;
-        dropped.push(...placed.dropped);
-        for (const id of placed.changed) {
-          inPlay.add(id);
-          displaced.add(id);
-        }
-        // the follow pass after the op only covers the ids it names
-        for (const id of followBindings(snapshot, placed.changed)) {
-          inPlay.add(id);
-        }
+      if (standIns.size > 0) {
+        const split = splitStandInLinks(finalOp, standIns);
+        deferred.push({ op: split.standIn, standIns });
+        finalOp = split.rest;
       }
     }
 
@@ -375,11 +434,17 @@ const applyMomentTracked = (
     // remapped bind needs nothing extra: its recorded geometry ends where
     // the original element was, and the follow pass re-places it on the
     // new one.
-    for (const id of applyOpsToScene(
-      [finalOp],
+    for (const id of applyOpsToScene([finalOp], snapshot, "forward")) {
+      inPlay.add(id);
+    }
+  }
+
+  if (before && orphanCandidates.length > 0) {
+    for (const id of promoteOrphanedFollowers(
+      orphanCandidates,
+      before,
       snapshot,
-      "forward",
-      displaced,
+      drivers,
     )) {
       inPlay.add(id);
     }
@@ -402,34 +467,225 @@ const applyMomentTracked = (
 };
 
 /**
+ * What still happens of a movement dropped for a missing referent (or
+ * skipped by a remap): the moves of everything else that went with it,
+ * which are those elements' own history and shouldn't vanish along with
+ * the element that caused them.
+ *
+ *  - A group transform keeps its live captured members, whether or not
+ *    they still bear the group (the `group` op may be what was skipped).
+ *  - Any other movement hands on its recorded consequents, each as a
+ *    top-level op, so a follower lands where the drag left it, as a move
+ *    of its own would put it, and drives its own followers from there. Not
+ *    arrows, whose ends are derived from their bindings, nor a label
+ *    whose container is gone — the missing element's own.
+ */
+const survivingMovement = (
+  op: LogOperation,
+  snapshot: SceneSnapshot,
+): LogOperation[] => {
+  const live = (id: string) => {
+    const el = snapshot.get(id);
+    return el && !el.isDeleted ? el : null;
+  };
+  if (
+    op.kind === "move-group" ||
+    op.kind === "resize-group" ||
+    op.kind === "rotate-group"
+  ) {
+    const elementIds = op.elementIds.filter((id) => live(id));
+    return elementIds.length > 0 ? [{ ...op, elementIds }] : [];
+  }
+  const consequents = ("consequentOps" in op && op.consequentOps) || [];
+  return consequents.filter((c) => {
+    const ids = getOperationElementIds(c);
+    return ids.every((id) => {
+      const el = live(id);
+      if (!el || isArrowElement(el)) {
+        return false;
+      }
+      return (
+        !isTextElement(el) ||
+        (el.containerId != null && !!live(el.containerId))
+      );
+    });
+  });
+};
+
+const isLive = (snapshot: SceneSnapshot, id: string) => {
+  const el = snapshot.get(id);
+  return !!el && !el.isDeleted;
+};
+
+/** The axes a recorded follower moved or resized on. */
+const movedAxes = (op: LogOperation): ("x" | "y")[] => {
+  const axes = (x: boolean, y: boolean) =>
+    [x && ("x" as const), y && ("y" as const)].filter(
+      (axis): axis is "x" | "y" => !!axis,
+    );
+  switch (op.kind) {
+    case "move":
+      return axes(op.dx !== 0, op.dy !== 0);
+    case "resize":
+      return axes(
+        op.fromPosition.x !== op.toPosition.x || op.from.width !== op.to.width,
+        op.fromPosition.y !== op.toPosition.y ||
+          op.from.height !== op.to.height,
+      );
+    default:
+      return ["x", "y"];
+  }
+};
+
+/**
+ * History rewritten around a missing element: what followed through it
+ * follows the cause without it. When an op's recording moved something
+ * that is now missing, a follower the solve can no longer reach from the
+ * Moment's drivers — its path to them ran through the missing element —
+ * takes the move the recording gave it, as a top-level op, and joins the
+ * drivers so what is still coupled to it follows from there. A follower
+ * still reachable is left to the solve, as is one cut off by a link that
+ * was skipped rather than by an element that went missing.
+ */
+const promoteOrphanedFollowers = (
+  candidates: readonly ConsequentOp[],
+  before: SceneSnapshot,
+  snapshot: SceneSnapshot,
+  drivers: Set<string>,
+): Set<string> => {
+  const live = new Map(
+    [...before].filter(([, el]) => !el.isDeleted),
+  ) as unknown as ElementsMap;
+  const reach = {
+    x: alignmentReach(drivers, "x", live),
+    y: alignmentReach(drivers, "y", live),
+  };
+  const changed = new Set<string>();
+  for (const candidate of candidates) {
+    const ids = getOperationElementIds(candidate);
+    const orphaned =
+      ids.every(
+        (id) => isLive(snapshot, id) && !isArrowElement(snapshot.get(id)!),
+      ) &&
+      movedAxes(candidate).some((axis) =>
+        ids.some((id) => !reach[axis].has(id)),
+      );
+    if (!orphaned) {
+      continue;
+    }
+    for (const id of applyOpsToScene([candidate], snapshot, "forward")) {
+      changed.add(id);
+    }
+    ids.forEach((id) => drivers.add(id));
+  }
+  return changed;
+};
+
+/** The part of a reassigned alignment op that links its stand-ins, with
+ * the lines each was picked for. */
+type StandInAlignment = {
+  op: AlignmentOp;
+  standIns: ReadonlyMap<string, Readonly<Record<string, AlignmentEdge>>>;
+};
+
+/**
+ * Split a reassigned alignment op into the links that name one of its
+ * stand-ins and the rest. Both halves keep every member, filtered alike on
+ * both sides, so each still applies as the part of the difference it holds.
+ */
+const splitStandInLinks = (
+  op: AlignmentOp,
+  standIns: ReadonlyMap<string, unknown>,
+): { standIn: AlignmentOp; rest: AlignmentOp } => {
+  const names = (ownerId: string, link: Link) =>
+    standIns.has(ownerId) ||
+    ("ids" in link
+      ? link.ids.some((id) => standIns.has(id))
+      : standIns.has(link.elementId));
+  const filter = (map: LinkMap, standIn: boolean): LinkMap =>
+    Object.fromEntries(
+      Object.entries(map).map(([ownerId, links]) => [
+        ownerId,
+        links.filter((link) => names(ownerId, link) === standIn),
+      ]),
+    );
+  const half = (standIn: boolean) =>
+    ({
+      ...op,
+      before: filter(op.before as LinkMap, standIn),
+      after: filter(op.after as LinkMap, standIn),
+    } as AlignmentOp);
+  return { standIn: half(true), rest: half(false) };
+};
+
+/**
+ * Write the links a stand-in takes over, once the walk is done, to the
+ * scene the session shows: the stand-in takes them as of now, so the
+ * Moments between the alignment and the end replay as they do without it,
+ * and neither drags the other through them. Each link first moves to the
+ * line the stand-in was picked lining up by (`retargetStandInEdges`), then
+ * the partners it doesn't line up with are moved to where they hold
+ * against it (`placement.ts`). Whatever can't be placed is dropped and the
+ * rest kept: nothing an alignment asks of a stand-in stops it being chosen.
+ */
+const applyStandInAlignment = (
+  { op, standIns }: StandInAlignment,
+  snapshot: SceneSnapshot,
+  dropped: DroppedAlignment[],
+  inPlay: Set<string>,
+): void => {
+  const placed = placeStandInsDropping(
+    retargetStandInEdges(op, standIns),
+    [...standIns.keys()],
+    snapshot,
+  );
+  dropped.push(...placed.dropped);
+  for (const id of placed.changed) {
+    inPlay.add(id);
+  }
+  for (const id of getOperationElementIds(placed.op)) {
+    inPlay.add(id);
+  }
+  const written = applyOpsToScene([placed.op], snapshot, "forward");
+  for (const id of [
+    ...written,
+    ...followBindings(snapshot, new Set([...placed.changed, ...written])),
+  ]) {
+    inPlay.add(id);
+  }
+};
+
+/**
  * The stand-ins a remapped alignment op names: where the recorded op named
  * an element the remaps — the log's, then the session's — carried somewhere
  * else, the element it went to. Read off the remaps rather than off which
  * ids are new, since a stand-in may already have been one of the op's own
- * partners.
+ * partners. Each comes with the lines it was picked for (`Remap.edges`).
  */
 const alignmentStandIns = (
-  op: LogOperation & { kind: "alignment" },
-  finalOp: LogOperation & { kind: "alignment" },
+  op: AlignmentOp,
+  finalOp: AlignmentOp,
   ...maps: ReadonlyMap<string, Remap>[]
-): string[] => {
+): Map<string, Readonly<Record<string, AlignmentEdge>>> => {
   const named = alignmentReferences(finalOp);
-  const standIns = new Set<string>();
+  const standIns = new Map<string, Readonly<Record<string, AlignmentEdge>>>();
   for (const id of alignmentReferences(op)) {
     let to = id;
+    let edges: Readonly<Record<string, AlignmentEdge>> = {};
     for (const map of maps) {
       const remap = map.get(to);
       if (remap?.kind === "element" && remap.to) {
         to = remap.to;
+        edges = remap.edges ?? {};
       }
     }
     // a session's decision applies only where its referent is gone, so
     // one the op still names wasn't remapped here
     if (to !== id && !named.has(id) && named.has(to)) {
-      standIns.add(to);
+      standIns.set(to, { ...standIns.get(to), ...edges });
     }
   }
-  return [...standIns];
+  return standIns;
 };
 
 /**
@@ -528,6 +784,43 @@ const recordConflict = (
 };
 
 /**
+ * Leave only the candidates that line up with one of the alignments they
+ * would take over (`linesUpWithAlignment`), within `STAND_IN_MARGIN`: a
+ * stand-in for an aligned element has to be where that element's alignments
+ * are. Asked of `snapshot` once the walk is done — the scene the session
+ * shows, which is what the user picks from — rather than where each op
+ * found things. A conflict whose ops add no measurable alignment to the
+ * missing element keeps every candidate.
+ */
+const limitToAlignmentFits = (
+  conflictMap: Map<string, PendingConflict>,
+  alignmentOps: ReadonlyMap<string, readonly AlignmentOp[]>,
+  snapshot: SceneSnapshot,
+): void => {
+  const elementsMap = snapshot as unknown as ElementsMap;
+  for (const [refId, ops] of alignmentOps) {
+    const conflict = conflictMap.get(refId);
+    if (!conflict) {
+      continue;
+    }
+    const answers = (id: string) => {
+      const el = snapshot.get(id);
+      return el
+        ? ops.map((op) => linesUpWithAlignment(op, refId, el, elementsMap))
+        : [];
+    };
+    conflict.candidates = conflict.candidates.filter((id) => {
+      const asked = answers(id);
+      if (asked.every((fits) => fits === null) || asked.includes(true)) {
+        return true;
+      }
+      conflict.refusals[id] = `isn't within ${STAND_IN_MARGIN}px of any alignment it would take over`;
+      return false;
+    });
+  }
+};
+
+/**
  * Why `el` can't take the place of the missing element `refId` in `op`,
  * or `null` if it can. Only what exists at this point in the replay is
  * asked: an element drawn later in the log isn't there yet to stand in,
@@ -570,11 +863,11 @@ const standInRefusal = (
       }
       return isBindableElement(el) ? null : "can't have an arrow bound to it";
     case "alignment":
-      // A link is between two boxes' edges; the engine's own rule. Nothing
-      // else an alignment asks of a stand-in — where it has to go, what it
-      // would carry along, whether it was already a partner — stops it
-      // being chosen: the replay keeps the alignments it can be given and
-      // drops the rest (`placeStandInsDropping`).
+      // A link is between two boxes' edges; the engine's own rule. Where
+      // the stand-in sits is asked across the whole conflict instead, since
+      // lining up with any one of its alignments is enough
+      // (`limitToAlignmentFits`); the rest are placed for, or dropped
+      // (`placeStandInsDropping`).
       return isAlignable(el) ? null : "can't be aligned";
     case "raw":
       // an arbitrary property map is only safe on its own kind
@@ -623,10 +916,14 @@ const collectGroupCandidates = (
  * `create` and `group` always return [] — they introduce referents
  * rather than depending on them. (Group with all-dead members still
  * no-ops harmlessly; we don't surface a conflict.)
+ *
+ * A link to an element in `dangling` isn't missing anything: the user
+ * chose to keep it naming nothing.
  */
 const enumerateMissingReferents = (
   op: LogOperation,
   snapshot: SceneSnapshot,
+  dangling: ReadonlySet<string> = new Set(),
 ): MissingReferent[] => {
   const isLive = (id: string): boolean => {
     const el = snapshot.get(id);
@@ -778,7 +1075,7 @@ const enumerateMissingReferents = (
         }
       }
       for (const id of partnerIds) {
-        if (!isLive(id)) {
+        if (!isLive(id) && !dangling.has(id)) {
           out.push({ kind: "element", id });
         }
       }

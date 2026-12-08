@@ -46,6 +46,7 @@ import type {
 } from "@excalidraw/element/types";
 
 import type { InteractiveCanvasAppState } from "../types";
+import type { DanglingAlignmentLine } from "./renderDanglingAlignments";
 
 /**
  * Alignment guides for the current selection. Two kinds share one line
@@ -887,8 +888,30 @@ type BadgeSlot = {
 const badgeSlots = (
   edgeLines: AlignmentGuideLine[],
   gapLines: GapAlignmentGuideLine[],
+  danglingLines: DanglingAlignmentLine[],
 ): BadgeSlot[] => {
   const slots: BadgeSlot[] = [];
+  for (const line of danglingLines) {
+    const { axis } = line.link;
+    // an edge link's line runs along its element's edge, as an edge
+    // guide's does, and a chain's span along its axis, as a gap's does
+    const runsVertically = line.kind === "edge" ? axis === "x" : axis === "y";
+    slots.push({
+      key:
+        line.kind === "edge"
+          ? `d:${axis}:${line.ownerId}:${line.link.selfEdge}:${line.link.elementId}:${line.link.otherEdge}`
+          : `d:${axis}:${line.link.ids.join(",")}`,
+      icon: line.icon,
+      along: runsVertically ? 1 : 0,
+      place: (icon) => {
+        if (icon) {
+          line.icon = icon;
+        } else {
+          line.badgeHidden = true;
+        }
+      },
+    });
+  }
   for (const line of edgeLines) {
     if (line.badgeMerged) {
       // placed with the crosshair it merged into, below
@@ -998,9 +1021,12 @@ export const layOutAlignmentBadges = (
   gapLines: readonly GapAlignmentGuideLine[],
   zoom: number,
   expanded: readonly [number, number] | null,
+  /** dangling links' badges, crowding and fanning out with the rest */
+  danglingLines: readonly DanglingAlignmentLine[] = [],
 ): {
   edgeLines: AlignmentGuideLine[];
   gapLines: GapAlignmentGuideLine[];
+  danglingLines: DanglingAlignmentLine[];
   clusters: AlignmentBadgeCluster[];
 } => {
   const outEdge = edgeLines.map((line) => ({ ...line }));
@@ -1008,8 +1034,9 @@ export const layOutAlignmentBadges = (
     ...line,
     spans: line.spans.map((span) => ({ ...span })),
   }));
+  const outDangling = danglingLines.map((line) => ({ ...line }));
 
-  const slots = badgeSlots(outEdge, outGap);
+  const slots = badgeSlots(outEdge, outGap, outDangling);
   const clusters: AlignmentBadgeCluster[] = [];
 
   for (const members of clusterSlots(slots, BADGE_CLUSTER_DISTANCE / zoom)) {
@@ -1064,7 +1091,12 @@ export const layOutAlignmentBadges = (
     clusters.push({ center, count: ordered.length, open: true });
   }
 
-  return { edgeLines: outEdge, gapLines: outGap, clusters };
+  return {
+    edgeLines: outEdge,
+    gapLines: outGap,
+    danglingLines: outDangling,
+    clusters,
+  };
 };
 
 /** The counted badge standing in for each collapsed cluster, drawn with

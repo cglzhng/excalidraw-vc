@@ -142,6 +142,218 @@ const addedLinks = (op: AlignmentOp, ownerId: string): readonly Link[] => {
 };
 
 /**
+ * How far a candidate's edge may sit from an alignment's line, or a chain's
+ * gaps from equal, and it still count as lined up with it — what decides
+ * whether it may stand in for a missing element at all. Scene units.
+ */
+export const STAND_IN_MARGIN = 5;
+
+/** An element can line up by any of its three lines on an axis. */
+const EDGES: readonly AlignmentEdge[] = ["min", "center", "max"];
+
+const rangeOn = (
+  el: ExcalidrawElement,
+  axis: Axis,
+  elementsMap: ElementsMap,
+): [number, number] => {
+  const [minX, minY, maxX, maxY] = getElementBounds(el, elementsMap);
+  return axis === "x" ? [minX, maxX] : [minY, maxY];
+};
+
+/** The line of `range` within `STAND_IN_MARGIN` of `target`: `preferred` if
+ * it is, else the nearest that is, else null. */
+const edgeNear = (
+  range: readonly [number, number],
+  target: number,
+  preferred: AlignmentEdge,
+): AlignmentEdge | null => {
+  const off = (edge: AlignmentEdge) => Math.abs(coordOf(range, edge) - target);
+  if (off(preferred) <= STAND_IN_MARGIN) {
+    return preferred;
+  }
+  const nearest = [...EDGES].sort((a, b) => off(a) - off(b))[0];
+  return off(nearest) <= STAND_IN_MARGIN ? nearest : null;
+};
+
+/**
+ * Whether `candidate` lines up, within `STAND_IN_MARGIN`, with any alignment
+ * `op` adds that names `missingId`, measured on `elementsMap`: an edge link
+ * by any of its three lines on the link's axis, a chain by sitting where the
+ * missing element's place keeps the gaps equal. Null when `op` adds no
+ * alignment to the missing element that can be measured — every other
+ * member of a chain has to be there.
+ *
+ * Asked of the scene the session shows, the replay's end state, since that
+ * is what the user is picking from (`limitToAlignmentFits`).
+ */
+export const linesUpWithAlignment = (
+  op: AlignmentOp,
+  missingId: string,
+  candidate: ExcalidrawElement,
+  elementsMap: ElementsMap,
+): boolean | null => {
+  const live = (id: string) => {
+    const el = elementsMap.get(id);
+    return el && !el.isDeleted ? el : null;
+  };
+  let asked = false;
+  const chainsSeen = new Set<string>();
+  for (const ownerId of op.elementIds) {
+    const owner = live(ownerId);
+    if (!owner) {
+      continue;
+    }
+    for (const link of addedLinks(op, ownerId)) {
+      if (!("ids" in link)) {
+        if (link.elementId !== missingId) {
+          continue;
+        }
+        asked = true;
+        const target = coordOf(
+          rangeOn(owner, link.axis, elementsMap),
+          link.selfEdge,
+        );
+        // by any of its lines, so which one is asked for first doesn't matter
+        if (
+          edgeNear(rangeOn(candidate, link.axis, elementsMap), target, "min")
+        ) {
+          return true;
+        }
+        continue;
+      }
+      const key = alignmentLinkKey(link);
+      if (chainsSeen.has(key) || !link.ids.includes(missingId)) {
+        continue;
+      }
+      chainsSeen.add(key);
+      const others = link.ids.filter((id) => id !== missingId);
+      if (!others.every((id) => live(id))) {
+        continue;
+      }
+      asked = true;
+      if (others.includes(candidate.id)) {
+        // it can't take a second place in the chain
+        continue;
+      }
+      const spans = link.ids.map((id) =>
+        rangeOn(id === missingId ? candidate : live(id)!, link.axis, elementsMap),
+      );
+      const gaps = spans.slice(1).map((span, i) => span[0] - spans[i][1]);
+      if (Math.max(...gaps) - Math.min(...gaps) <= STAND_IN_MARGIN) {
+        return true;
+      }
+    }
+  }
+  return asked ? false : null;
+};
+
+/** Names an edge link a stand-in takes over by its other side: the partner,
+ * the axis and the partner's edge — the same from either copy of the link. */
+export const standInEdgeKey = (
+  partnerId: string,
+  axis: Axis,
+  partnerEdge: AlignmentEdge,
+) => `${partnerId}:${axis}:${partnerEdge}`;
+
+/**
+ * Which of `standIn`'s lines takes each edge alignment `ops` add to
+ * `missingId`: the line within `STAND_IN_MARGIN` of the partner's edge,
+ * measured on `elementsMap` — the scene the stand-in is picked from. The
+ * recorded edge if it lines up, else the nearest that does; an alignment it
+ * lines up with by none is left out, keeping its recorded edge.
+ */
+export const pickStandInEdges = (
+  ops: readonly LogOperation[],
+  missingId: string,
+  standIn: ExcalidrawElement,
+  elementsMap: ElementsMap,
+): Record<string, AlignmentEdge> => {
+  const edges: Record<string, AlignmentEdge> = {};
+  for (const op of ops) {
+    if (op.kind !== "alignment" || op.field !== "alignments") {
+      continue;
+    }
+    for (const ownerId of op.elementIds) {
+      const owner = elementsMap.get(ownerId);
+      if (!owner || owner.isDeleted || ownerId === standIn.id) {
+        continue;
+      }
+      for (const link of addedLinks(op, ownerId)) {
+        if ("ids" in link || link.elementId !== missingId) {
+          continue;
+        }
+        const edge = edgeNear(
+          rangeOn(standIn, link.axis, elementsMap),
+          coordOf(rangeOn(owner, link.axis, elementsMap), link.selfEdge),
+          link.otherEdge,
+        );
+        if (edge) {
+          edges[standInEdgeKey(ownerId, link.axis, link.selfEdge)] = edge;
+        }
+      }
+    }
+  }
+  return edges;
+};
+
+/**
+ * `op` with each edge link a stand-in takes over moved to the line it was
+ * picked for (`pickStandInEdges`): a stand-in chosen for lining up by its
+ * middle where the missing element lined up by its top takes a middle
+ * alignment. A link with no line recorded keeps its recorded edge, for
+ * `placeStandIns` to move partners to.
+ */
+export const retargetStandInEdges = (
+  op: AlignmentOp,
+  edgesByStandIn: ReadonlyMap<string, Readonly<Record<string, AlignmentEdge>>>,
+): AlignmentOp => {
+  if (op.field !== "alignments") {
+    return op;
+  }
+  let changed = false;
+
+  const retarget = (map: LinkMap): LinkMap => {
+    const next: Record<string, Link[]> = {};
+    for (const [ownerId, links] of Object.entries(map)) {
+      const seen = new Set<string>();
+      const out: Link[] = [];
+      for (const original of links) {
+        let link = original;
+        if (!("ids" in link)) {
+          // the owner's copy: the stand-in's line is the far end
+          const theirs = edgesByStandIn.get(link.elementId)?.[
+            standInEdgeKey(ownerId, link.axis, link.selfEdge)
+          ];
+          // the stand-in's own copy: its line is the near end
+          const own = edgesByStandIn.get(ownerId)?.[
+            standInEdgeKey(link.elementId, link.axis, link.otherEdge)
+          ];
+          if (theirs && theirs !== link.otherEdge) {
+            link = { ...link, otherEdge: theirs };
+          } else if (own && own !== link.selfEdge && link.elementId !== ownerId) {
+            link = { ...link, selfEdge: own };
+          }
+        }
+        changed ||= link !== original;
+        const key = alignmentLinkKey(link);
+        if (!seen.has(key)) {
+          seen.add(key);
+          out.push(link);
+        }
+      }
+      next[ownerId] = out;
+    }
+    return next;
+  };
+
+  const before = retarget(op.before as LinkMap);
+  const after = retarget(op.after as LinkMap);
+  return changed
+    ? ({ ...op, before, after } as AlignmentOp)
+    : op;
+};
+
+/**
  * Where the stand-in's new partners have to be for the links `op` adds to
  * hold, measured off `standInId` on `snapshot` before any of them is
  * written.

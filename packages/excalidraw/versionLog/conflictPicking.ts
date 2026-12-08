@@ -21,13 +21,25 @@ export type ResolutionSession = NonNullable<AppState["versionLogResolution"]>;
 export const toRemaps = (
   decisions: Readonly<Record<string, string | null>>,
   kinds: ReadonlyMap<string, Remap["kind"]>,
+  dangling: Readonly<Record<string, true>> = {},
+  standInEdges: ResolutionSession["standInEdges"] = {},
 ): Map<string, Remap> =>
   new Map(
     Object.entries(decisions).map(([id, to]) => [
       id,
-      { kind: kinds.get(id) ?? "element", to } as Remap,
+      (to == null && dangling[id]
+        ? { kind: "element", to: null, dangle: true }
+        : to != null && standInEdges[id]
+        ? { kind: "element", to, edges: standInEdges[id] }
+        : { kind: kinds.get(id) ?? "element", to }) as Remap,
     ]),
   );
+
+/** Whether leaving `conflict`'s alignments dangling means anything: some
+ * op it holds back links to the missing element. */
+export const canLeaveDangling = (conflict: PendingConflict): boolean =>
+  conflict.referentKind === "element" &&
+  conflict.affectedOps.some((op) => op.kind === "alignment");
 
 /** Bookkeeping a replay rewrites without changing what is drawn: every
  * replay stamps a fresh version, the scene names elements after the
@@ -72,12 +84,13 @@ export const drawsDifferently = (
 };
 
 /**
- * What the bar's three-way switch says for `referentId`: the scene as it
- * was before the toggle (session-wide — it is Cancel's answer, not one
- * conflict's), its ops skipped, or reassigned to a stand-in picked on the
- * canvas. Reassign without a pick yet still replays as a skip.
+ * What the bar's switch says for `referentId`: the scene as it was before
+ * the toggle (session-wide — it is Cancel's answer, not one conflict's),
+ * its ops skipped, its ops skipped but its alignments kept naming it
+ * (dangling), or reassigned to a stand-in picked on the canvas. Reassign
+ * without a pick yet still replays as a skip.
  */
-export type ConflictMode = "before" | "skip" | "reassign";
+export type ConflictMode = "before" | "skip" | "dangle" | "reassign";
 
 export const getConflictMode = (
   session: ResolutionSession,
@@ -87,6 +100,8 @@ export const getConflictMode = (
     ? "before"
     : session.reassigning[referentId]
     ? "reassign"
+    : session.dangling[referentId]
+    ? "dangle"
     : "skip";
 
 /** Apply needs every conflict answered: showing before answers them all

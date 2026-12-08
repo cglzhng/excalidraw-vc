@@ -1091,14 +1091,16 @@ export const restoreElements = <T extends ExcalidrawElement>(
       );
     }
 
-    // Alignments to a partner that didn't make it into the scene — a file
-    // saved before deletion released them, or one assembled by hand. Only
-    // here, where the elements are the whole scene: restoring a partial
-    // set would read every partner outside it as gone.
-    const prunedLinks = pruneAlignmentLinks(element, (id) => {
-      const partner = restoredElementsMap.get(id);
-      return !!partner && !partner.isDeleted;
-    });
+    // Alignments to a deleted partner — a file saved before deletion
+    // released them. One to a partner the scene doesn't have at all is
+    // kept: it is dangling, as a conflict resolution can leave it, and is
+    // drawn as broken until released by hand. Only here, where the elements
+    // are the whole scene: restoring a partial set would read every partner
+    // outside it as gone.
+    const prunedLinks = pruneAlignmentLinks(
+      element,
+      (id) => !restoredElementsMap.get(id)?.isDeleted,
+    );
     if (prunedLinks) {
       Object.assign(element, prunedLinks);
     }

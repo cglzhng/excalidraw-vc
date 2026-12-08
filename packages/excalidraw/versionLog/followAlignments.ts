@@ -129,6 +129,59 @@ const edgeDelta = (
     : { min: clean(minY1 - minY0), max: clean(maxY1 - maxY0) };
 };
 
+/**
+ * The elements a solve driven by `drivers` can move on `axis`: those joined
+ * to them by the rows the solver would build — an edge link to a partner
+ * that is there, three consecutive members of a chain that are all there —
+ * and the group siblings the spread carries along.
+ */
+export const alignmentReach = (
+  drivers: Iterable<string>,
+  axis: Axis,
+  live: ElementsMap,
+): Set<string> => {
+  const byGroup = new Map<string, string[]>();
+  for (const el of live.values()) {
+    for (const groupId of el.groupIds) {
+      const members = byGroup.get(groupId) ?? [];
+      members.push(el.id);
+      byGroup.set(groupId, members);
+    }
+  }
+  const seen = new Set<string>();
+  const stack: string[] = [];
+  const reach = (id: string) => {
+    if (!seen.has(id) && live.has(id)) {
+      seen.add(id);
+      stack.push(id);
+    }
+  };
+  [...drivers].forEach(reach);
+  while (stack.length > 0) {
+    const el = live.get(stack.pop()!)!;
+    for (const link of el.alignments ?? []) {
+      if (link.axis === axis) {
+        reach(link.elementId);
+      }
+    }
+    for (const link of el.gapAlignments ?? []) {
+      if (link.axis !== axis) {
+        continue;
+      }
+      for (let i = 0; i + 2 < link.ids.length; i++) {
+        const triple = link.ids.slice(i, i + 3);
+        if (triple.includes(el.id) && triple.every((id) => live.has(id))) {
+          triple.forEach(reach);
+        }
+      }
+    }
+    for (const groupId of el.groupIds) {
+      byGroup.get(groupId)?.forEach(reach);
+    }
+  }
+  return seen;
+};
+
 const hasLinksOn = (el: ExcalidrawElement | undefined, axis: Axis) =>
   !!el &&
   (!!el.alignments?.some((link) => link.axis === axis) ||

@@ -39,7 +39,8 @@ export type RemapResult =
  * are skipped instead, whatever the remap says: the geometry was the
  * missing referent's. `alignment` rewrites both its members and the
  * partner ids inside its links, dropping (rather than skipping the whole
- * op) any referent the user chose to skip. `arrow-bind` and
+ * op) any referent the user chose to skip, and keeping the links to one
+ * left dangling. `arrow-bind` and
  * `arrow-move-binding` rewrite the arrow and the element each end is
  * bound to. `group` (create) and `reorder` are left unchanged in v1.
  * The op's consequent ops are rewritten the same way.
@@ -283,10 +284,11 @@ const remapOwnReferents = (
         return { status: "ok", op };
       }
 
-      // null => the user chose to skip this referent, so drop it
+      // null => the user chose to skip this referent, so drop it; one
+      // left dangling keeps its links, naming an element that isn't there
       const resolve = (id: string): string | null => {
         const remap = remaps.get(id);
-        if (!remap || remap.kind !== "element") {
+        if (!remap || remap.kind !== "element" || remap.dangle) {
           return id;
         }
         return remap.to;

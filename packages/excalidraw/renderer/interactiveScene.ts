@@ -150,6 +150,12 @@ import {
   renderStandInConnector,
   renderStandInOutline,
 } from "./renderConflictResolution";
+import {
+  getSceneDanglingAlignmentLines,
+  isDanglingLineSelected,
+  renderDanglingAlignmentIcons,
+  renderDanglingAlignmentLines,
+} from "./renderDanglingAlignments";
 
 import type {
   AppState,
@@ -1295,8 +1301,7 @@ const renderLinearPointHandles = (
 };
 
 /** Colour of the binding affordances — the focus-point padlock and its
- * connection line. A violet kept distinct from the red alignment
- * vocabulary, because a binding is a different kind of relationship. */
+ * connection line. */
 const BINDING_INDICATOR_COLOR = "rgba(134, 131, 226, 0.6)";
 const BINDING_INDICATOR_COLOR_HOVER = "rgba(134, 131, 226, 0.9)";
 
@@ -2198,7 +2203,10 @@ const _renderInteractiveScene = ({
   // Ghost elements: render each at low alpha using the same per-element
   // renderer the static canvas uses. Shared by the hover preview and a
   // conflict-resolution session's missing referents.
-  const renderGhosts = (ghosts: readonly ExcalidrawElement[]) => {
+  const renderGhosts = (
+    ghosts: readonly ExcalidrawElement[],
+    opacity = 0.35,
+  ) => {
     if (ghosts.length === 0) {
       return;
     }
@@ -2229,7 +2237,7 @@ const _renderInteractiveScene = ({
       // to 1 via `getRenderOpacity` before drawing. CSS-style
       // `filter` composes at draw time and is not touched by that
       // path, so the ghost actually comes out translucent.
-      context.filter = "opacity(0.35)";
+      context.filter = `opacity(${opacity})`;
       try {
         renderElement(
           drawable as NonDeleted<ExcalidrawElement>,
@@ -2687,11 +2695,26 @@ const _renderInteractiveScene = ({
   // has opened fans out onto a ring. Solved once here for all the passes
   // below; `App` derives the same layout for hit-testing, and the two
   // have to agree or the cursor promises a click that won't land.
+  // Links naming an element that isn't there, on every element, released
+  // by their badge once it is selected — a lighter red until then. Their
+  // badges are laid out with the others so crowded ones fan out together.
   const badgeLayout = layOutAlignmentBadges(
     edgeGuideLines,
     gapGuideLines,
     appState.zoom.value,
     appState.expandedAlignmentCluster,
+    getSceneDanglingAlignmentLines(
+      allElementsMap,
+      appState.zoom.value,
+      appState.versionLogResolution,
+    ),
+  );
+  const selectedIds = new Set(selectedElements.map((el) => el.id));
+  const danglingSelected = badgeLayout.danglingLines.filter((line) =>
+    isDanglingLineSelected(line, selectedIds),
+  );
+  const danglingIdle = badgeLayout.danglingLines.filter(
+    (line) => !isDanglingLineSelected(line, selectedIds),
   );
 
   renderAlignmentHoverHighlights(
@@ -2774,6 +2797,10 @@ const _renderInteractiveScene = ({
     badgeLayout.edgeLines,
     refusalRuntime,
   );
+  renderDanglingAlignmentLines(context, appState, danglingIdle, {
+    idle: true,
+  });
+  renderDanglingAlignmentLines(context, appState, danglingSelected);
   renderGapAlignmentIcons(
     context,
     appState,
@@ -2786,6 +2813,12 @@ const _renderInteractiveScene = ({
     badgeLayout.edgeLines,
     refusalRuntime,
   );
+  renderDanglingAlignmentIcons(context, appState, danglingIdle, {
+    idle: true,
+  });
+  renderDanglingAlignmentIcons(context, appState, danglingSelected, {
+    hoveredIcon: appState.hoveredAlignmentIcon,
+  });
   renderAlignmentClusterBadges(context, appState, badgeLayout.clusters);
   renderElementAlignmentLocks(
     context,
@@ -2823,12 +2856,23 @@ const _renderInteractiveScene = ({
       ]),
     );
     if (picking) {
-      renderConflictWash(
-        context,
-        appState,
-        normalizedWidth,
-        normalizedHeight,
-        Array.from(candidateBounds.values()),
+      renderConflictWash(context, appState, normalizedWidth, normalizedHeight);
+      // the candidates, back at full strength over the wash, in stacking
+      // order and with their labels — which can't stand in themselves
+      const standing = new Set(
+        Array.from(candidates.values()).flatMap((elements) =>
+          elements.map((element) => element.id),
+        ),
+      );
+      renderGhosts(
+        Array.from(allElementsMap.values()).filter(
+          (element) =>
+            standing.has(element.id) ||
+            (isTextElement(element) &&
+              element.containerId != null &&
+              standing.has(element.containerId)),
+        ),
+        1,
       );
     }
 

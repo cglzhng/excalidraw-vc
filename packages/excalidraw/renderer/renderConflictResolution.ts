@@ -16,8 +16,8 @@
  *  - in Reassign, the alignments that bear on the pick, with their badges:
  *    the missing element's until something stands in for it, the stand-in's,
  *    and those of the candidate under the pointer;
- *  - the hard alignments these decisions leave not holding, flashing as
- *    a refused gesture's do.
+ *  - the hard alignments these decisions leave not holding, or dangling,
+ *    flashing in the danger red.
  *
  * Every function expects the context already scaled by zoom, and works in
  * scene coordinates.
@@ -35,9 +35,10 @@ import type {
   NonDeletedSceneElementsMap,
 } from "@excalidraw/element/types";
 
+import { isDanglingAlignment } from "../versionLog/brokenAlignments";
 import { coordOf } from "../versionLog/placement";
 
-import { drawElementIdLabel, getRefusalFlashColor } from "./indicatorHelpers";
+import { drawElementIdLabel, getBrokenAlignmentColor } from "./indicatorHelpers";
 import {
   getAlignmentGuideLines,
   getGapAlignmentGuideLines,
@@ -49,6 +50,10 @@ import {
   renderGapAlignmentIcons,
   renderGapAlignmentLocks,
 } from "./renderAlignmentLocks";
+import {
+  getDanglingAlignmentLines,
+  renderDanglingAlignments,
+} from "./renderDanglingAlignments";
 
 import type { InteractiveCanvasAppState } from "../types";
 import type { BrokenAlignment } from "../versionLog/brokenAlignments";
@@ -77,34 +82,22 @@ const pad = ([x1, y1, x2, y2]: Bounds, by: number): Bounds => [
 ];
 
 /**
- * Dim the viewport except for `holes`: one path, the viewport rectangle
- * with a rectangle per hole, filled even-odd. Where two holes overlap the
- * rule washes the overlap again; candidates rarely overlap, and merging
- * the rectangles isn't worth it for a wash.
+ * Dim the whole viewport. The candidates are drawn again on top of it by
+ * the caller, rather than left out of it: a hole the shape of a candidate's
+ * box would let through whatever else crosses that box, at full strength
+ * inside it and dimmed outside, and one the shape of the candidate itself
+ * would still let through the inside of an unfilled one.
  */
 export const renderConflictWash = (
   context: CanvasRenderingContext2D,
   appState: InteractiveCanvasAppState,
   viewportWidth: number,
   viewportHeight: number,
-  holes: readonly Bounds[],
 ) => {
   const zoom = appState.zoom.value;
   context.save();
-  context.translate(appState.scrollX, appState.scrollY);
-  context.beginPath();
-  context.rect(
-    -appState.scrollX,
-    -appState.scrollY,
-    viewportWidth / zoom,
-    viewportHeight / zoom,
-  );
-  for (const hole of holes) {
-    const [x1, y1, x2, y2] = pad(hole, OUTLINE_PADDING / zoom);
-    context.rect(x1, y1, x2 - x1, y2 - y1);
-  }
   context.fillStyle = isLight(appState) ? WASH_LIGHT : WASH_DARK;
-  context.fill("evenodd");
+  context.fillRect(0, 0, viewportWidth / zoom, viewportHeight / zoom);
   context.restore();
 };
 
@@ -245,17 +238,22 @@ export const renderHeldAlignments = (
     ...missing.map((ghost) => scene.get(ghost.id)!),
     ...candidates,
   ] as NonDeletedExcalidrawElement[];
+  // a dangling link draws no guide here anyway: it has no partner to meet
   const brokenKeys = new Set(
-    broken.map((alignment) =>
+    broken.flatMap((alignment) =>
       alignment.kind === "edge"
-        ? edgeLinkKey(
-            alignment.axis,
-            alignment.a,
-            alignment.aEdge,
-            alignment.b,
-            alignment.bEdge,
-          )
-        : chainKey(alignment.axis, alignment.ids),
+        ? [
+            edgeLinkKey(
+              alignment.axis,
+              alignment.a,
+              alignment.aEdge,
+              alignment.b,
+              alignment.bEdge,
+            ),
+          ]
+        : alignment.kind === "gap"
+        ? [chainKey(alignment.axis, alignment.ids)]
+        : [],
     ),
   );
 
@@ -293,7 +291,9 @@ export const renderHeldAlignments = (
  * The alignments that no longer hold. A broken edge link has no shared
  * line to draw, so each element's edge is drawn where it actually is, with
  * a dashed line across the distance between them. A broken chain draws each
- * gap as a capped span, so the unequal lengths can be compared.
+ * gap as a capped span, so the unequal lengths can be compared. A dangling
+ * link is drawn as a selected element's is (`renderDanglingAlignments.ts`),
+ * without the flash.
  */
 export const renderBrokenAlignments = (
   context: CanvasRenderingContext2D,
@@ -316,7 +316,7 @@ export const renderBrokenAlignments = (
 
   context.save();
   context.translate(appState.scrollX, appState.scrollY);
-  context.strokeStyle = getRefusalFlashColor(
+  context.strokeStyle = getBrokenAlignmentColor(
     appState.theme,
     appState.zenModeEnabled,
     flashRuntime,
@@ -324,6 +324,9 @@ export const renderBrokenAlignments = (
   context.lineWidth = CHOSEN_OUTLINE_WIDTH / zoom;
 
   for (const alignment of broken) {
+    if (isDanglingAlignment(alignment)) {
+      continue;
+    }
     const { axis } = alignment;
     const segment = (
       along1: number,
@@ -385,6 +388,28 @@ export const renderBrokenAlignments = (
     }
   }
   context.restore();
+
+  // drawn as anywhere else, at full strength though nothing can be
+  // released while nothing can be edited, and steady: a link that names
+  // nothing was chosen, not broken by accident
+  const owners = new Set(
+    broken.flatMap((alignment) =>
+      alignment.kind === "dangling-edge"
+        ? [alignment.ownerId]
+        : alignment.kind === "dangling-gap"
+        ? alignment.ids
+        : [],
+    ),
+  );
+  renderDanglingAlignments(
+    context,
+    appState,
+    getDanglingAlignmentLines(
+      [...owners].flatMap((id) => elementsMap.get(id) ?? []),
+      elementsMap,
+      zoom,
+    ),
+  );
 };
 
 /** A dashed line from the missing referent to the stand-in chosen for it. */

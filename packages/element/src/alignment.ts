@@ -161,8 +161,18 @@ const withLink = (
   links: readonly ElementAlignment[] | undefined,
   partnerId: string,
   { axis, selfEdge, otherEdge }: AlignAxisEdge,
+  elementsMap: ElementsMap,
 ): ElementAlignment[] => {
-  const existing = links ?? [];
+  // A dangling link on the same edge gives way: the line it held for an
+  // element that isn't there is now held by one that is.
+  const existing = (links ?? []).filter((l) => {
+    const partner = elementsMap.get(l.elementId);
+    return !(
+      l.axis === axis &&
+      l.selfEdge === selfEdge &&
+      (!partner || partner.isDeleted)
+    );
+  });
   // Identity is (partner, axis, *edges*): a pair may be locked at several
   // places on one axis, so only the exact same edge pair is a duplicate.
   if (
@@ -206,15 +216,20 @@ export const lockAlignments = (
         continue;
       }
       for (const link of getAlignedLinks(a, b, elementsMap)) {
-        nextLinks.set(a.id, withLink(linksFor(a), b.id, link));
+        nextLinks.set(a.id, withLink(linksFor(a), b.id, link, elementsMap));
         // reciprocal link from B's perspective — edges swap
         nextLinks.set(
           b.id,
-          withLink(linksFor(b), a.id, {
-            axis: link.axis,
-            selfEdge: link.otherEdge,
-            otherEdge: link.selfEdge,
-          }),
+          withLink(
+            linksFor(b),
+            a.id,
+            {
+              axis: link.axis,
+              selfEdge: link.otherEdge,
+              otherEdge: link.selfEdge,
+            },
+            elementsMap,
+          ),
         );
         touched.add(a.id);
         touched.add(b.id);
@@ -407,21 +422,31 @@ export const lockAlignmentPair = (
   updated.set(
     a.id,
     newElementWith(a, {
-      alignments: withLink(a.alignments, b.id, {
-        axis: guide.axis,
-        selfEdge: guide.selfEdge,
-        otherEdge: guide.otherEdge,
-      }),
+      alignments: withLink(
+        a.alignments,
+        b.id,
+        {
+          axis: guide.axis,
+          selfEdge: guide.selfEdge,
+          otherEdge: guide.otherEdge,
+        },
+        elementsMap,
+      ),
     }),
   );
   updated.set(
     b.id,
     newElementWith(b, {
-      alignments: withLink(b.alignments, a.id, {
-        axis: guide.axis,
-        selfEdge: guide.otherEdge,
-        otherEdge: guide.selfEdge,
-      }),
+      alignments: withLink(
+        b.alignments,
+        a.id,
+        {
+          axis: guide.axis,
+          selfEdge: guide.otherEdge,
+          otherEdge: guide.selfEdge,
+        },
+        elementsMap,
+      ),
     }),
   );
   return updated;
@@ -528,27 +553,27 @@ export const pruneAlignmentLinks = (
  * a deletion is made.
  *
  * Left alone, the link doesn't go away with its partner: it stays on the
- * survivor, which then behaves as if still held by something no longer
- * on the canvas. And it can't be released by hand, because a guide needs
- * both ends to draw — no line, so no badge to click.
+ * survivor as a *dangling* alignment, drawn as broken until released by
+ * hand. That is what a version-log conflict resolution can leave on
+ * purpose, for an element a skip took away, so a link naming something the
+ * scene doesn't have at all is left alone here.
  *
- * `elements` must be the whole scene, deleted elements included, since
- * anything not live in it counts as gone. Survivors that change come back
- * through `newElementWith`, so the release lands in the same captured
- * update as the deletion and one undo restores both. The deleted elements
- * keep their own links for the same reason.
+ * `elements` must be the whole scene, deleted elements included. Survivors
+ * that change come back through `newElementWith`, so the release lands in
+ * the same captured update as the deletion and one undo restores both. The
+ * deleted elements keep their own links for the same reason.
  */
 export const releaseAlignmentsToDeleted = <T extends ExcalidrawElement>(
   elements: readonly T[],
 ): T[] => {
-  const live = new Set(
-    elements.filter((element) => !element.isDeleted).map((e) => e.id),
+  const deleted = new Set(
+    elements.filter((element) => element.isDeleted).map((e) => e.id),
   );
   return elements.map((element) => {
     if (element.isDeleted) {
       return element;
     }
-    const updates = pruneAlignmentLinks(element, (id) => live.has(id));
+    const updates = pruneAlignmentLinks(element, (id) => !deleted.has(id));
     // the two link fields exist on every element type alike
     return updates
       ? (newElementWith(element as ExcalidrawElement, updates) as T)

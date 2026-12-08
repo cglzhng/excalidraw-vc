@@ -27,8 +27,12 @@ const ZEN_MODE_EMPHASIS = 1.5;
  * drawn faded to read as the weaker of the two. */
 const INACTIVE_ICON_OPACITY = 0.45;
 
-const ALIGNMENT_COLOR_LIGHT = "#e03131";
-const ALIGNMENT_COLOR_DARK = "#ffa8a8";
+/** Upstream's `--color-primary` per theme (`css/theme.scss`), the purple the
+ * anchor button is drawn in, so an alignment and the anvil that holds it
+ * read as one system. The flash and the warning anvil take the theme's
+ * `-darkest` and `-darker` shades. */
+const ALIGNMENT_COLOR_LIGHT = "#6965db";
+const ALIGNMENT_COLOR_DARK = "#a8a5ff";
 
 export const getAlignmentIndicatorColor = (
   theme: AppState["theme"],
@@ -58,7 +62,7 @@ const mixHex = (from: string, to: string, t: number): string => {
 
 /**
  * The colour of an alignment that is *refusing* the gesture in progress,
- * pulsing between the ordinary indicator red and a deeper one.
+ * pulsing between the ordinary indicator purple and a deeper one.
  *
  * A change of shade rather than of anything structural: the line still says
  * what it always says, and what the flash adds is that it is the reason
@@ -71,12 +75,12 @@ const flashPhase = (runtime: number) =>
 
 /** The far end of the flash: the shade a refusing alignment deepens to.
  *
- * Its own constants rather than the anvil's warning red. The two answer to different questions — how far a *line* should
- * travel from the indicator red it starts at, against what an anvil drawn
+ * Its own constants rather than the anvil's warning colour. The two answer to different questions — how far a *line* should
+ * travel from the indicator colour it starts at, against what an anvil drawn
  * over an element's own artwork needs to stay legible — so tuning either
  * for its own job shouldn't silently move the other. */
-const REFUSAL_FLASH_COLOR_LIGHT = "#cf2929";
-const REFUSAL_FLASH_COLOR_DARK = "#ff6b6b";
+const REFUSAL_FLASH_COLOR_LIGHT = "#4a47b1";
+const REFUSAL_FLASH_COLOR_DARK = "#beb9ff";
 
 export const getRefusalFlashColor = (
   theme: AppState["theme"],
@@ -88,6 +92,55 @@ export const getRefusalFlashColor = (
     light ? ALIGNMENT_COLOR_LIGHT : ALIGNMENT_COLOR_DARK,
     light ? REFUSAL_FLASH_COLOR_LIGHT : REFUSAL_FLASH_COLOR_DARK,
     flashPhase(runtime),
+  );
+};
+
+/** A broken alignment — one that no longer holds, or names an element that
+ * isn't there — in the theme's `--color-danger`. It flashes toward
+ * `--color-danger-darkest` in light mode and `--color-danger-text` in dark,
+ * away from the background either way, as the primary's darker shades go. */
+const BROKEN_ALIGNMENT_COLOR_LIGHT = "#db6965";
+const BROKEN_ALIGNMENT_COLOR_DARK = "#ffa8a5";
+const BROKEN_FLASH_COLOR_LIGHT = "#d1413c";
+const BROKEN_FLASH_COLOR_DARK = "#fbcbcc";
+
+/** Steady when `runtime` is null, otherwise on the refusal beat. */
+export const getBrokenAlignmentColor = (
+  theme: AppState["theme"],
+  zenModeEnabled: boolean,
+  runtime: number | null,
+): string => {
+  const light = theme === THEME.LIGHT || zenModeEnabled;
+  const base = light ? BROKEN_ALIGNMENT_COLOR_LIGHT : BROKEN_ALIGNMENT_COLOR_DARK;
+  return runtime === null
+    ? base
+    : mixHex(
+        base,
+        light ? BROKEN_FLASH_COLOR_LIGHT : BROKEN_FLASH_COLOR_DARK,
+        flashPhase(runtime),
+      );
+};
+
+/** The canvas background each theme's lighter danger red is mixed toward. */
+const CANVAS_BACKGROUND_LIGHT = "#ffffff";
+const CANVAS_BACKGROUND_DARK = "#121212";
+
+/** How much of the danger red a dangling alignment keeps while its badge
+ * can't be clicked, the rest being the canvas background. */
+const DANGLING_IDLE_STRENGTH = 0.70;
+
+/** The danger red faded toward the background, as a solid colour: for a
+ * dangling alignment whose badge can't be clicked, which has to stay
+ * opaque, since the badge's disc covers its own line. */
+export const getIdleDanglingAlignmentColor = (
+  theme: AppState["theme"],
+  zenModeEnabled: boolean,
+): string => {
+  const light = theme === THEME.LIGHT || zenModeEnabled;
+  return mixHex(
+    getBrokenAlignmentColor(theme, zenModeEnabled, null),
+    light ? CANVAS_BACKGROUND_LIGHT : CANVAS_BACKGROUND_DARK,
+    1 - DANGLING_IDLE_STRENGTH,
   );
 };
 
@@ -227,7 +280,7 @@ const ALIGNMENT_BAR = {
 /** The short id drawn by an element while the version log is open (see
  * `shortId.ts`). Its own colour, shared with nothing: the label names an
  * element rather than reporting a constraint on it, so reusing the
- * alignment red or the binding purple would claim a relationship that
+ * alignment or binding purple would claim a relationship that
  * isn't there.
  *
  * Cased against the canvas like the anvil is, since a label lands
@@ -338,8 +391,8 @@ const BINDING_LEADER_DOT_RADIUS = 2;
 const ANCHOR_BUTTON_COLOR = "#6965db";
 
 // Anchor color when the user is attempting a drag that is blocked
-const ANCHOR_WARNING_COLOR_LIGHT = "#e24545";
-const ANCHOR_WARNING_COLOR_DARK = "#d16969";
+const ANCHOR_WARNING_COLOR_LIGHT = "#5b57d1";
+const ANCHOR_WARNING_COLOR_DARK = "#b2aeff";
 
 /** The anvil's height for an element: a fraction of the element's shorter
  * side, clamped to a screen-space range so it still reads on a tiny shape
@@ -752,8 +805,8 @@ export const drawAlignmentClusterBadge = (
  * beneath.
  *
  * A binding is not an alignment, so this is deliberately not
- * {@link drawAlignmentBadge}: purple rather than red, and it reports a
- * fact rather than offering a toggle. `handleRadius` is the point
+ * {@link drawAlignmentBadge}: it reports a fact rather than offering a
+ * toggle. `handleRadius` is the point
  * handle's own radius; the padding is added here.
  */
 export const drawBindingPadlock = (
@@ -869,7 +922,7 @@ export const drawAlignmentHighlight = (
 /**
  * The warning drawn over an element the gesture in progress has squeezed
  * to its minimum size: the reason the pointer is no longer being followed.
- * A translucent red block that flashes and swells on the refusal beat, in
+ * A translucent block that flashes and swells on the refusal beat, in
  * the same colours as a refusing line, so every "this is why" mark on
  * screen pulses together.
  *

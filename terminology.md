@@ -159,7 +159,7 @@ resolves it once per referent rather than once per affected op
 ### Conflict-resolution session
 The interval between a toggle that strands ops and its Apply or Cancel
 (`AppState.versionLogResolution`). Each pending conflict carries a
-*tentative* decision — skip, or a stand-in — that the replay applies
+*tentative* decision — skip, leave dangling, or a stand-in — that the replay applies
 without writing it to the log, so the canvas shows the outcome of each
 choice as it is made. Apply turns the decisions into remaps; Cancel
 reverts the toggle and leaves no trace.
@@ -173,7 +173,11 @@ whole moment on purpose.
 ### Remap
 A user-supplied rewrite that redirects an operation from its original
 referent to a different live one — "apply this move-group to group G′
-instead of the missing G" — or explicitly skips it (`to: null`). Keyed
+instead of the missing G" — or explicitly skips it (`to: null`), with
+`dangle` set when the missing element's alignments are to be kept,
+dangling (see [Dangling alignment](#dangling-alignment)). A stand-in
+for an aligned element also carries `edges`, the lines it lined up by when
+it was picked (see [Placement](#placement)). Keyed
 by the *original* referent id, so one decision (G → G′) automatically
 rewrites every op that referenced G. Created when a conflict-resolution
 session is applied;
@@ -181,9 +185,15 @@ read by replay before each referent check (`remap.ts`).
 
 ### Placement
 Moving a stand-in's new partners to where the alignment it has taken over
-holds, since a link is only true of edges that coincide. Runs at replay,
-just before a remapped `alignment` op writes its links, and is derived
-from the remap each time, so nothing is stored. The stand-in is held
+holds, since a link is only true of edges that coincide. Only for the
+alignments it doesn't already line up with: a stand-in for an aligned
+element has to line up with at least one of them, within 5 scene units, in
+the scene the session shows, to be offered at all, and takes each it lines
+up with at the line it lined up by when it was picked (the remap's
+`edges`). Runs at the end of the replay, when the links naming the stand-in
+are written: the stand-in takes them as of the scene the session shows, so
+the Moments after the alignment replay as they would under a skip. Derived
+from the remap each time, so no position is stored. The stand-in is held
 still — it never takes the missing element's movement — and the alignment
 solver carries along whatever is coupled to the partners. Where it can't
 get to every link, the alignments it can't
@@ -281,6 +291,21 @@ axis whose consecutive gaps are all equal. Stored as
 the identical record written on every member, so a member's role is just
 its index in `ids`. For three elements it is equivalent to "the middle
 element is centred in the span between its neighbours".
+
+### Dangling alignment
+A hard alignment naming an element the scene doesn't have: an edge link
+whose partner, or a chain with a member, isn't there. Left on purpose by
+a conflict resolution's *Leave dangling*, which skips a missing element's
+ops but keeps the alignments made with it. Not enforced, and drawn as
+broken, in the danger red, on
+its element's own edge (lighter until that element is selected); its badge
+releases it, and so does locking a new alignment on the same axis and edge
+of that element. Deleting an element still releases the links to it.
+
+### Broken alignment
+A hard alignment that doesn't hold: one whose edges have come apart after
+a replay, or a dangling one (`findBrokenAlignments`). Drawn in the theme's
+danger red.
 
 ### Chain
 The members of one gap alignment, in axis order. Soft chains are

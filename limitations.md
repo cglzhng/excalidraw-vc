@@ -96,6 +96,13 @@ gesture stretches in that direction has its side drawn with the right position
 and a slightly wrong extent, which can include or exclude an overlap near the
 threshold. The gap's measurement is unaffected.
 
+**A dangling chain is still half enforced, and not clamped.** The solver builds
+a chain's rows per consecutive triple and skips any triple with a member it
+can't find, so a chain of four with one end missing still holds the other
+three's gaps equal. The contact clamps skip a chain with a missing member
+outright, so those gaps can be dragged through zero. Releasing the chain by its
+badge ends both.
+
 ---
 
 ## Hard alignment — snapping
@@ -253,6 +260,42 @@ triggering `onChangeEmitter` has the toolbar ask `getRedoTarget`, which drops
 any entry whose Moment is active — as this one is until the cancel. Nothing is
 lost: the Moment is still in the log, and Restore on its card does the same.
 The fix is to drop an entry only once its redo has gone through.
+
+**A resolved conflict's element can't come back.** Apply writes each decision
+to the log as a remap, and a remap applies to every op naming its referent on
+every replay, whether or not the referent is missing there — X's own `create`
+op included (`remapOwnReferents`). So skip X's creation, resolve the conflict,
+then restore that creation, and X still doesn't appear: under a skip or a Leave
+dangling its `create` is skipped, and its dangling alignments stay dangling;
+under a reassignment to Y, the `create` is rewritten to Y's id. The fix is to
+never remap a `create` (it introduces its referent rather than depending on
+it, and no conflict comes from one) and to apply a log remap only while its
+referent is missing at that point in the replay, as the session's tentative
+decisions already are. That changes Skip and Reassign too.
+
+**A stand-in takes its alignments as of now, not as of when they were made.**
+The links a reassignment hands a stand-in are written once the replay is done
+(`applyStandInAlignment`), against the scene the user picked from, so the
+Moments between the alignment and the end replay as they do under a skip. In
+the recorded history the missing element was coupled through them: a partner's
+later move dragged it along, and its moves dragged its partners. The stand-in
+inherits none of that. Writing the links at the alignment's own Moment would
+replay it, but then the stand-in drags and is dragged through history it had no
+part in, and placement there works from where things stood at the time, so
+picking a stand-in that lines up on screen could move things a long way.
+
+**Only what moved through a missing element is kept; what it held still isn't.**
+A follower whose path to the gesture ran through a now-missing element keeps
+its recorded move (`promoteOrphanedFollowers`), so it lands where it did with
+the element there. But the log records only what moved: an element the missing
+one held in place — an anchor, a partner whose follow it refused, a gap it
+clamped — has no entry to keep, so without it the solve is free to move that
+partner where it didn't move before. The test for "through the missing element"
+is also coarse: an op whose recording moved a now-missing element promotes
+every follower the solve can't reach, so one cut off by a separately skipped
+lock in the same Moment is promoted too. Telling them apart would need the path
+each follower was reached by, which the recording doesn't keep (and a gap chain
+links every member to every other, so the path wouldn't say much there).
 
 **Broken alignments are only reported during a resolution session.** While one
 is open, the bar counts the hard links and gap chains that no longer hold and

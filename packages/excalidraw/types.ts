@@ -487,6 +487,12 @@ export interface AppState {
    *  - `reassigning`: referents switched to Reassign. Only those take a
    *    pick from the canvas; until one is picked the referent's decision
    *    is still `null`, so it replays as a skip, and Apply waits.
+   *  - `dangling`: referents switched to Leave dangling. Their decision is
+   *    `null`, but their alignments are kept, naming nothing.
+   *  - `standInEdges`: referent → the lines its stand-in lined up by when
+   *    it was picked, keyed as `Remap.edges` is. Measured then, against
+   *    the scene the user picked from, so the alignments it takes over
+   *    keep those lines however the replay under the pick moves things.
    *  - `activeReferentId`: the conflict the canvas is picking for.
    *  - `ghosts`: referent → what it looked like before the toggle (an
    *    element, or a group's members), drawn where it was so the user can
@@ -499,7 +505,8 @@ export interface AppState {
    *    at once: the canvas shows the scene as it was before the toggle,
    *    and Apply keeps it, as Cancel does. Picking is off meanwhile.
    *  - `replayIssues`: what the replay under these decisions couldn't
-   *    keep: hard alignments that no longer hold, and alignments a
+   *    keep: hard alignments that no longer hold or name an element that
+   *    isn't there, and alignments a
    *    stand-in was handed but couldn't be placed for, which the replay
    *    dropped. Reported only; nothing repairs them.
    *  - `viewModeBefore`: the session holds view mode on so nothing can be
@@ -510,6 +517,15 @@ export interface AppState {
     conflicts: import("./versionLog/types").PendingConflict[];
     decisions: Readonly<Record<string, string | null>>;
     reassigning: Readonly<Record<string, true>>;
+    dangling: Readonly<Record<string, true>>;
+    standInEdges: Readonly<
+      Record<
+        string,
+        Readonly<
+          Record<string, import("@excalidraw/element/types").AlignmentEdge>
+        >
+      >
+    >;
     activeReferentId: string | null;
     ghosts: Readonly<Record<string, readonly ExcalidrawElement[]>>;
     hover: import("./versionLog/conflictPicking").ConflictHover | null;

@@ -251,6 +251,8 @@ import type {
   SceneElementsMap,
   NonDeletedSceneElementsMap,
   ExcalidrawBindableElement,
+  AlignmentEdge,
+  ElementsMap,
 } from "@excalidraw/element/types";
 
 import type {
@@ -328,8 +330,11 @@ import {
 } from "../renderOverrides";
 import { History } from "../history";
 import { type UndoneChange, VersionLog } from "../versionLog/VersionLog";
+import { alignmentLinkKey } from "../versionLog/applyOps";
 import { findBrokenAlignments } from "../versionLog/brokenAlignments";
 import { replayActiveOps } from "../versionLog/replay";
+import { pickStandInEdges } from "../versionLog/placement";
+import { applyRemapsToOp } from "../versionLog/remap";
 import {
   canApplyResolution,
   drawsDifferently,
@@ -457,6 +462,11 @@ import {
   getVisibleGapGuideLines,
   layOutAlignmentBadges,
 } from "../renderer/renderAlignmentLocks";
+import {
+  getSceneDanglingAlignmentLines,
+  isDanglingLineSelected,
+  type DanglingAlignmentLine,
+} from "../renderer/renderDanglingAlignments";
 import {
   getBadgeFanReach,
   INDICATOR_BADGE_RADIUS,
@@ -789,6 +799,7 @@ class App extends React.Component<AppProps, AppState> {
               guides: readonly [AlignmentGuide, AlignmentGuide];
             }
           | { kind: "gap"; guide: GapAlignmentGuide }
+          | { kind: "dangling"; line: DanglingAlignmentLine }
           | { kind: "anchor"; elementId: string };
         center: [number, number];
         /** scene-space slop, since the two badges are different sizes */
@@ -5219,6 +5230,8 @@ class App extends React.Component<AppProps, AppState> {
         pendingMomentId,
         decisions: {},
         reassigning: {},
+        dangling: {},
+        standInEdges: {},
         activeReferentId: null,
         viewModeBefore: this.state.viewModeEnabled,
       });
@@ -5236,6 +5249,10 @@ class App extends React.Component<AppProps, AppState> {
    * are dropped, so a cascade that a later choice undoes leaves nothing
    * behind.
    *
+   * A conflict with a stand-in keeps the candidates it was picked from:
+   * the replay under the pick moves the stand-in's new partners to it, so
+   * measured again the others would no longer line up.
+   *
    * The scene is committed as it would be after Apply, but with view
    * mode held on, so nothing can be edited until the session ends.
    */
@@ -5243,19 +5260,22 @@ class App extends React.Component<AppProps, AppState> {
     pendingMomentId: string;
     decisions: Readonly<Record<string, string | null>>;
     reassigning: Readonly<Record<string, true>>;
+    dangling: Readonly<Record<string, true>>;
+    standInEdges: ResolutionSession["standInEdges"];
     activeReferentId: string | null;
     viewModeBefore: boolean;
   }): void => {
     const decisions = { ...session.decisions };
+    const previous = this.state.versionLogResolution?.conflicts ?? [];
     const kinds = new Map<string, Remap["kind"]>(
-      (this.state.versionLogResolution?.conflicts ?? []).map((c) => [
-        c.referentId,
-        c.referentKind,
-      ]),
+      previous.map((c) => [c.referentId, c.referentKind]),
     );
     let replay = null;
     for (;;) {
-      replay = replayActiveOps(this.versionLog, toRemaps(decisions, kinds));
+      replay = replayActiveOps(
+        this.versionLog,
+        toRemaps(decisions, kinds, session.dangling, session.standInEdges),
+      );
       if (replay == null) {
         return;
       }
@@ -5285,6 +5305,24 @@ class App extends React.Component<AppProps, AppState> {
         delete reassigning[id];
       }
     }
+    const dangling = { ...session.dangling };
+    for (const id of Object.keys(dangling)) {
+      if (!reported.has(id)) {
+        delete dangling[id];
+      }
+    }
+    const standInEdges = { ...session.standInEdges };
+    for (const id of Object.keys(standInEdges)) {
+      if (decisions[id] == null) {
+        delete standInEdges[id];
+      }
+    }
+    const conflicts = replay.conflicts.map((c) => {
+      const before = previous.find((p) => p.referentId === c.referentId);
+      return decisions[c.referentId] != null && before
+        ? { ...c, candidates: before.candidates, refusals: before.refusals }
+        : c;
+    });
     const activeReferentId =
       session.activeReferentId && reported.has(session.activeReferentId)
         ? session.activeReferentId
@@ -5306,9 +5344,11 @@ class App extends React.Component<AppProps, AppState> {
     this.setState({
       versionLogResolution: {
         ...session,
-        conflicts: replay.conflicts,
+        conflicts,
         decisions,
         reassigning,
+        dangling,
+        standInEdges,
         activeReferentId,
         ghosts,
         // the next pointer move asks again, of the scene as it now is
@@ -5350,11 +5390,60 @@ class App extends React.Component<AppProps, AppState> {
     if (session == null) {
       return;
     }
+    const standInEdges = { ...session.standInEdges };
+    delete standInEdges[referentId];
+    if (to != null) {
+      standInEdges[referentId] = this.getVersionLogStandInEdges(
+        session,
+        referentId,
+        to,
+      );
+    }
     this.refreshVersionLogResolution({
       ...session,
       decisions: { ...session.decisions, [referentId]: to },
+      standInEdges,
       activeReferentId: referentId,
     });
+  };
+
+  /**
+   * The lines `standIn` lines up by with the alignments it would take over
+   * from `referentId` (`pickStandInEdges`), measured on the scene its
+   * candidates came from: the one on screen, or, once the referent has a
+   * stand-in, which has moved its partners to it, the replay with the
+   * referent skipped.
+   */
+  private getVersionLogStandInEdges = (
+    session: ResolutionSession,
+    referentId: string,
+    standIn: string,
+  ): Readonly<Record<string, AlignmentEdge>> => {
+    const conflict = session.conflicts.find((c) => c.referentId === referentId);
+    let elementsMap: ElementsMap = this.scene.getNonDeletedElementsMap();
+    if (session.decisions[referentId] != null) {
+      const skipped = replayActiveOps(
+        this.versionLog,
+        toRemaps(
+          { ...session.decisions, [referentId]: null },
+          new Map(session.conflicts.map((c) => [c.referentId, c.referentKind])),
+          session.dangling,
+          session.standInEdges,
+        ),
+      );
+      if (skipped) {
+        elementsMap = skipped.snapshot as unknown as ElementsMap;
+      }
+    }
+    const element = elementsMap.get(standIn);
+    if (!conflict || !element) {
+      return {};
+    }
+    const ops = conflict.affectedOps.flatMap((op) => {
+      const remapped = applyRemapsToOp(op, this.versionLog.getRemaps());
+      return remapped.status === "ok" ? [remapped.op] : [];
+    });
+    return pickStandInEdges(ops, referentId, element, elementsMap);
   };
 
   /**
@@ -5438,6 +5527,15 @@ class App extends React.Component<AppProps, AppState> {
       toRemaps(
         { ...session.decisions, [referentId]: standIn },
         new Map(session.conflicts.map((c) => [c.referentId, c.referentKind])),
+        session.dangling,
+        {
+          ...session.standInEdges,
+          [referentId]: this.getVersionLogStandInEdges(
+            session,
+            referentId,
+            standIn,
+          ),
+        },
       ),
     );
     const current = this.scene.getElementsMapIncludingDeleted();
@@ -5506,16 +5604,18 @@ class App extends React.Component<AppProps, AppState> {
       toRemaps(
         session.decisions,
         new Map(session.conflicts.map((c) => [c.referentId, c.referentKind])),
+        session.dangling,
+        session.standInEdges,
       ),
     );
     this.endVersionLogResolution(session.viewModeBefore);
   };
 
   /**
-   * Set the bar's switch for the active conflict. Skip drops its stand-in;
-   * Reassign keeps whatever stand-in it has and lets the canvas pick one.
-   * Show before is for the whole session: the scene as it was before the
-   * toggle, which Apply then keeps.
+   * Set the bar's switch for the active conflict. Skip and Leave dangling
+   * drop its stand-in; Reassign keeps whatever stand-in it has and lets the
+   * canvas pick one. Show before is for the whole session: the scene as it
+   * was before the toggle, which Apply then keeps.
    */
   public setVersionLogConflictMode = (mode: ConflictMode): void => {
     const session = this.state.versionLogResolution;
@@ -5529,16 +5629,21 @@ class App extends React.Component<AppProps, AppState> {
     }
     const reassigning = { ...session.reassigning };
     delete reassigning[referentId];
+    const dangling = { ...session.dangling };
+    delete dangling[referentId];
     this.refreshVersionLogResolution(
-      mode === "skip"
+      mode === "reassign"
         ? {
             ...session,
-            decisions: { ...session.decisions, [referentId]: null },
-            reassigning,
+            reassigning: { ...reassigning, [referentId]: true },
+            dangling,
           }
         : {
             ...session,
-            reassigning: { ...reassigning, [referentId]: true },
+            decisions: { ...session.decisions, [referentId]: null },
+            reassigning,
+            dangling:
+              mode === "dangle" ? { ...dangling, [referentId]: true } : dangling,
           },
     );
   };
@@ -8014,7 +8119,8 @@ class App extends React.Component<AppProps, AppState> {
       const hoveredIcon =
         (
           this.getAlignmentGuideIconAt(scenePointer, badgeLayout) ??
-          this.getGapAlignmentIconAt(scenePointer, badgeLayout)
+          this.getGapAlignmentIconAt(scenePointer, badgeLayout) ??
+          this.getDanglingAlignmentIconAt(scenePointer, badgeLayout)
         )?.center ?? null;
       if (
         this.state.hoveredAlignmentIcon?.[0] !== hoveredIcon?.[0] ||
@@ -8622,6 +8728,11 @@ class App extends React.Component<AppProps, AppState> {
       return;
     }
 
+    // And for a dangling alignment's badge.
+    if (this.handleDanglingAlignmentIconOnPointerDown(pointerDownState.origin)) {
+      return;
+    }
+
     // Same for the element-lock badge (the alignment anchor).
     if (this.handleElementLockIconOnPointerDown(pointerDownState.origin)) {
       return;
@@ -9120,10 +9231,16 @@ class App extends React.Component<AppProps, AppState> {
     expanded: [number, number] | null = this.state.expandedAlignmentCluster,
   ) {
     const selected = this.scene.getSelectedElements(this.state);
-    if (selected.length === 0) {
+    const elementsMap = this.scene.getNonDeletedElementsMap();
+    // every element's, whatever is selected, as the renderer lays them out
+    const dangling = getSceneDanglingAlignmentLines(
+      elementsMap,
+      this.state.zoom.value,
+      this.state.versionLogResolution,
+    );
+    if (selected.length === 0 && dangling.length === 0) {
       return null;
     }
-    const elementsMap = this.scene.getNonDeletedElementsMap();
     // No movers: badges are only hit-testable at rest, and at rest a null
     // mover set is what the renderer passes too.
     return layOutAlignmentBadges(
@@ -9131,6 +9248,7 @@ class App extends React.Component<AppProps, AppState> {
       getVisibleGapGuideLines(elementsMap, selected, null),
       this.state.zoom.value,
       expanded,
+      dangling,
     );
   }
 
@@ -9392,6 +9510,90 @@ class App extends React.Component<AppProps, AppState> {
     });
   }
 
+  /** The badge of one of the selection's dangling alignments under
+   * `scenePointer`, if any — the nearest, where two overlap — where the
+   * badge layout put it. */
+  private getDanglingAlignmentIconAt(
+    scenePointer: { x: number; y: number },
+    layout = this.getAlignmentBadgeLayout(),
+  ) {
+    const selectedIds = new Set(
+      this.scene.getSelectedElements(this.state).map((el) => el.id),
+    );
+    const lines = (layout?.danglingLines ?? []).filter(
+      (line) => !line.badgeHidden && isDanglingLineSelected(line, selectedIds),
+    );
+    const hitRadius = this.alignmentIconHitRadius;
+    let closest: {
+      line: DanglingAlignmentLine;
+      center: [number, number];
+      hitRadius: number;
+      dist: number;
+    } | null = null;
+    for (const line of lines) {
+      const dist = Math.hypot(
+        scenePointer.x - line.icon[0],
+        scenePointer.y - line.icon[1],
+      );
+      if (dist <= hitRadius && (!closest || dist < closest.dist)) {
+        closest = { line, center: line.icon, hitRadius, dist };
+      }
+    }
+    return closest;
+  }
+
+  /** Mirrors {@link handleAlignmentIconOnPointerDown} for a dangling
+   * alignment's badge. */
+  private handleDanglingAlignmentIconOnPointerDown(scenePointer: {
+    x: number;
+    y: number;
+  }): boolean {
+    const hit = this.getDanglingAlignmentIconAt(scenePointer);
+    if (!hit) {
+      return false;
+    }
+    this.pendingAlignmentIconPress = {
+      target: { kind: "dangling", line: hit.line },
+      center: hit.center,
+      hitRadius: hit.hitRadius,
+    };
+    return true;
+  }
+
+  /**
+   * Release a dangling alignment: the edge link from the one element that
+   * holds it (its partner isn't there to hold the other side), or the gap
+   * chain from every member that is. One capture, as releasing a hard
+   * guide is.
+   */
+  private releaseDanglingAlignment(line: DanglingAlignmentLine) {
+    const target = alignmentLinkKey(line.link);
+    const updated = this.scene.getElementsIncludingDeleted().map((el) => {
+      if (el.isDeleted) {
+        return el;
+      }
+      if (line.kind === "edge") {
+        const alignments = (el.alignments ?? []).filter(
+          (link) => alignmentLinkKey(link) !== target,
+        );
+        return el.id === line.ownerId &&
+          alignments.length !== (el.alignments ?? []).length
+          ? newElementWith(el, { alignments })
+          : el;
+      }
+      const gapAlignments = (el.gapAlignments ?? []).filter(
+        (link) => alignmentLinkKey(link) !== target,
+      );
+      return gapAlignments.length !== (el.gapAlignments ?? []).length
+        ? newElementWith(el, { gapAlignments })
+        : el;
+    });
+    this.updateScene({
+      elements: updated,
+      captureUpdate: CaptureUpdateAction.IMMEDIATELY,
+    });
+  }
+
   /**
    * The selected element's anchor toggle, if `scenePointer` is over it —
    * the one hit-test shared by the hover affordance and the press, so the
@@ -9463,6 +9665,8 @@ class App extends React.Component<AppProps, AppState> {
       this.toggleCentredAlignment(press.target.guides);
     } else if (press.target.kind === "gap") {
       this.toggleGapAlignmentGuide(press.target.guide);
+    } else if (press.target.kind === "dangling") {
+      this.releaseDanglingAlignment(press.target.line);
     } else {
       this.toggleElementAlignmentLock(press.target.elementId);
     }

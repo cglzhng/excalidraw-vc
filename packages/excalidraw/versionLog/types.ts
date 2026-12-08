@@ -16,6 +16,7 @@
 
 import type { StoreDelta } from "@excalidraw/element";
 import type {
+  AlignmentEdge,
   ElementAlignment,
   ElementGapAlignment,
   FixedPointBinding,
@@ -718,10 +719,42 @@ export interface LogMoment {
  * Created by the conflict-resolution session that opens when a
  * selective-undo causes downstream ops to lose their referent; the
  * session's own tentative decisions take the same shape.
+ *
+ * `dangle` is a skip that keeps the missing element's alignments: an
+ * `alignment` op still writes its links to it, which then name nothing
+ * (a *dangling* alignment). Every other op on it is skipped, as `to: null`
+ * says.
+ *
+ * `edges` is, for a stand-in, which of its lines takes each edge alignment
+ * it takes over, measured in the scene it was picked from
+ * (`pickStandInEdges`), keyed by the partner's side of the link
+ * (`standInEdgeKey`). The replay writes the links at those lines
+ * (`retargetStandInEdges`) rather than measuring again, since by then
+ * earlier picks' placements may have moved its partners.
  */
 export type Remap =
   | { kind: "group"; to: string | null }
-  | { kind: "element"; to: string | null };
+  | {
+      kind: "element";
+      to: string | null;
+      dangle?: true;
+      edges?: Readonly<Record<string, AlignmentEdge>>;
+    };
+
+/** The elements `remaps` leave their alignments dangling to. */
+export const danglingReferents = (
+  ...maps: ReadonlyMap<string, Remap>[]
+): Set<string> => {
+  const ids = new Set<string>();
+  for (const map of maps) {
+    for (const [id, remap] of map) {
+      if (remap.kind === "element" && remap.dangle) {
+        ids.add(id);
+      }
+    }
+  }
+  return ids;
+};
 
 /**
  * One unresolved hard conflict detected during replay, grouped by the
@@ -745,9 +778,10 @@ export interface PendingConflict {
    * Live target ids the user can remap to: groups for a group, and for
    * an element whatever every affected op can carry over to — of any
    * type and not locked, unless an op's payload only describes one kind
-   * of geometry (`standInRefusal` in `replay.ts`). Where a stand-in would
-   * have to go for an alignment isn't asked here: the replay drops the
-   * alignments it can't be placed for (`ReplayResult.dropped`).
+   * of geometry (`standInRefusal` in `replay.ts`). Where the ops add
+   * alignments to the missing element, only an element lined up with one of
+   * them, within `STAND_IN_MARGIN`, is offered (`limitToAlignmentFits`); the
+   * replay places for the others or drops them (`ReplayResult.dropped`).
    */
   candidates: string[];
   /**
