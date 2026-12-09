@@ -56,6 +56,7 @@ import { actionTextAutoResize } from "../actions/actionTextAutoResize";
 import { withBatchedUpdates } from "../reactUtils";
 import { isPointHittingTextAutoResizeHandle } from "../textAutoResizeHandle";
 import { scrollBoundsIntoView } from "../viewport";
+import { elementChangeOps } from "../versionLog/elementChangeOps";
 import { textWysiwyg } from "../wysiwyg/textWysiwyg";
 
 import type App from "./App";
@@ -183,6 +184,8 @@ export class AppText {
     },
   ) {
     const elementsMap = this.app.scene.getElementsMapIncludingDeleted();
+    // the edit, recorded on submit: whatever it changed since it began
+    const beforeEditing = this.app.copyElements();
 
     const updateElement = (nextOriginalText: string, isDeleted: boolean) => {
       const latestTextElement =
@@ -343,6 +346,12 @@ export class AppText {
         }
 
         if (!isDeleted || isExistingElement) {
+          // the text's own change as `raw`: its text, and the layout that
+          // follows from it
+          this.app.recordChangesSince(
+            beforeEditing,
+            elementChangeOps("binding"),
+          );
           this.app.store.scheduleCapture();
         }
 

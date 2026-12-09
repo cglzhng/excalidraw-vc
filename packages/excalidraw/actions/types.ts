@@ -12,6 +12,7 @@ import type {
   BinaryFiles,
   UIAppState,
 } from "../types";
+import type { ElementChangeRecorder } from "../versionLog/elementChangeOps";
 import type React from "react";
 
 export type ActionSource =
@@ -223,4 +224,8 @@ export interface Action<TData = any> {
    *  available in the non-interactive editor when
    *  `interaction: { enabled: { navigation: true } }`. Defaults to `false` */
   navigation?: boolean;
+  /** What the action records in the version log when it changes elements
+   *  (`elementChangeOps`). An action without one records nothing, and the
+   *  log drops its change with a warning. */
+  versionLog?: ElementChangeRecorder;
 }

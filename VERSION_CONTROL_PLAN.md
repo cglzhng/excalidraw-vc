@@ -4,6 +4,8 @@ Excalidraw already has a delta-based change system (used by undo/redo and collab
 
 ## Strategy
 
+> **Superseded in part** by `HOOKED_LOG_PLAN.md`: the log still subscribes to durable increments, one Moment each, but no longer works out what happened from their deltas. The code that makes a change records its own ops, and only creates and deletes are read off the increment. The rest of this document is the original plan, kept for the reasoning behind it.
+
 Subscribe a new `VersionLog` to the existing `store.onStoreIncrementEmitter`. Each emitted increment already contains a structured `ElementsDelta` with `added`, `removed`, and `updated` element changes — exactly what an audit log needs. No need to touch `mutateElement`, `Scene.insertElementsAtIndex`, or the delete action.
 
 ## Files to create

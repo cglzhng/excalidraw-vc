@@ -107,6 +107,10 @@ export const dragSelectedElements = (
     }
   }
 
+  pointerDownState.drag.movedElementIds = new Set(
+    Array.from(elementsToUpdate, (element) => element.id),
+  );
+
   const origElements: ExcalidrawElement[] = [];
 
   for (const element of elementsToUpdate) {

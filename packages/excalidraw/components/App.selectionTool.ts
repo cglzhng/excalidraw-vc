@@ -85,6 +85,7 @@ import {
 } from "../scene";
 
 import { snapDraggedElements, snapResizingElements } from "../snapping";
+import { elementChangeOps } from "../versionLog/elementChangeOps";
 
 import { selectGroupsForSelectedElements } from "./App.selection";
 
@@ -573,10 +574,12 @@ export class AppSelectionTool {
     );
     if (updates) {
       this.app.store.scheduleCapture();
+      const before = this.app.copyElements();
       this.app.scene.mutateElement(image, updates);
       updateBoundElements(image, this.app.scene, {
         renderEnvironment: this.app.renderEnvironment,
       });
+      this.app.recordChangesSince(before, elementChangeOps());
     }
     return true;
   };

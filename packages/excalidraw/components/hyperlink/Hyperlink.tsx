@@ -60,6 +60,7 @@ import {
 import { IconButton } from "../IconButton";
 import { FreedrawIcon, TrashIcon, elementLinkIcon } from "../icons";
 import { getSelectedElements } from "../../scene";
+import { elementChangeOps } from "../../versionLog/elementChangeOps";
 
 import { getLinkHandleFromCoords } from "./helpers";
 
@@ -147,17 +148,7 @@ export const Hyperlink = ({
   const inputRef = useRef<HTMLInputElement>(null);
   const isEditing = appState.showHyperlinkPopup === "editor";
 
-  const handleSubmit = useCallback(() => {
-    if (!inputRef.current) {
-      return;
-    }
-
-    const link = normalizeLink(inputRef.current.value) || null;
-
-    if (!element.link && link) {
-      trackEvent("hyperlink", "create");
-    }
-
+  const setLink = useCallback((link: string | null) => {
     if (isEmbeddableElement(element)) {
       if (appState.activeEmbeddable?.element === element) {
         setAppState({ activeEmbeddable: null });
@@ -230,6 +221,24 @@ export const Hyperlink = ({
     updateEmbedValidationStatus,
   ]);
 
+  const handleSubmit = useCallback(() => {
+    if (!inputRef.current) {
+      return;
+    }
+
+    const link = normalizeLink(inputRef.current.value) || null;
+
+    if (!element.link && link) {
+      trackEvent("hyperlink", "create");
+    }
+
+    // the link, and an embed's size, as `raw`; it reaches the store with the
+    // next change that commits
+    const before = new Map([[element.id, { ...element }]]);
+    setLink(link);
+    app.recordChangesSince(before, elementChangeOps());
+  }, [element, setLink, app]);
+
   useLayoutEffect(() => {
     return () => {
       handleSubmit();
@@ -287,9 +296,11 @@ export const Hyperlink = ({
 
   const handleRemove = useCallback(() => {
     trackEvent("hyperlink", "delete");
+    const before = new Map([[element.id, { ...element }]]);
     scene.mutateElement(element, { link: null });
+    app.recordChangesSince(before, elementChangeOps());
     setAppState({ showHyperlinkPopup: false });
-  }, [setAppState, element, scene]);
+  }, [setAppState, element, scene, app]);
 
   const onEdit = () => {
     trackEvent("hyperlink", "edit", "popup-ui");

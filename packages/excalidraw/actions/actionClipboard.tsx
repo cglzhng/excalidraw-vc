@@ -114,6 +114,7 @@ export const actionCut = register<ClipboardEvent | null>({
   label: "labels.cut",
   icon: cutIcon,
   trackEvent: { category: "element" },
+  versionLog: actionDeleteSelected.versionLog,
   perform: (elements, appState, event, app) => {
     actionCopy.perform(elements, appState, event, app);
     // the cut frame's children are on the clipboard with it, so go with it

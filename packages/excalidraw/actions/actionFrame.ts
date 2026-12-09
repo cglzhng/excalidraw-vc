@@ -32,6 +32,7 @@ import type {
 
 import { getSelectionStateForElements } from "../components/App.selection";
 import { getSelectedElements } from "../scene";
+import { elementChangeOps } from "../versionLog/elementChangeOps";
 
 import { register } from "./register";
 
@@ -89,6 +90,8 @@ export const actionSelectAllElementsInFrame = register({
 export const actionRemoveAllElementsFromFrame = register({
   name: "removeAllElementsFromFrame",
   label: "labels.removeAllElementsFromFrame",
+  // frame membership, as `raw`
+  versionLog: elementChangeOps(),
   trackEvent: { category: "history" },
   perform: (elements, appState, _, app) => {
     const selectedElement =
@@ -280,6 +283,9 @@ export const actionWrapSelectionInFrame = register({
       ? "labels.removeFrame"
       : "labels.wrapSelectionInFrame",
   trackEvent: { category: "element" },
+  // frame membership, and a group left, as `raw`; unwrapping deletes the
+  // frame, freeing arrows bound to it
+  versionLog: elementChangeOps("binding"),
   predicate: (elements, appState, _, app) => {
     const selectedElements = getSelectedElements(elements, appState);
 

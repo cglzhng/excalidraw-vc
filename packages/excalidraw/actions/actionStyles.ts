@@ -44,6 +44,7 @@ import { paintIcon } from "../components/icons";
 
 import { t } from "../i18n";
 import { getSelectedElements } from "../scene";
+import { elementChangeOps } from "../versionLog/elementChangeOps";
 
 import { register } from "./register";
 
@@ -83,6 +84,7 @@ export const actionCopyStyles = register({
 
 export const actionPasteStyles = register({
   name: "pasteStyles",
+  versionLog: elementChangeOps("restyle"),
   label: "labels.pasteStyles",
   icon: paintIcon,
   trackEvent: { category: "element" },

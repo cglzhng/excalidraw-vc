@@ -1,6 +1,6 @@
 /**
- * Build a `GroupNode` (tree) from raw log entries that participated in
- * a group / ungroup event. Used by `classify.ts → detectGroupChange`.
+ * Build a `GroupNode` (tree) from the members of a group / ungroup event.
+ * Used by `elementChangeOps.ts`.
  *
  * The flat representation Excalidraw uses (`groupIds: string[]` on
  * each element, innermost-first) is easy to detect changes on but
@@ -9,7 +9,7 @@
  * so it can be replayed.
  */
 
-import type { GroupChild, GroupNode, LogEntry } from "./types";
+import type { GroupChild, GroupNode } from "./types";
 
 interface EntryPath {
   elementId: string;
@@ -65,59 +65,40 @@ const buildGroupNode = (gid: string, entries: EntryPath[]): GroupNode => {
   return { id: gid, children };
 };
 
-/**
- * Construct a `GroupNode` for a `group` (forward) or `ungroup`
- * (forward) event. `side` controls which `groupIds` we look at:
- *
- *   - `"after"` for a `group` event — the new gid is present in
- *     `entry.after.groupIds`.
- *   - `"before"` for an `ungroup` event — the old gid was present
- *     in `entry.before.groupIds`.
- */
-export const buildGroupNodeFromEntries = (
+/** An element in a group, with its `groupIds` on the side of the event
+ * that has the group: after a `group`, before an `ungroup`. */
+export interface GroupMember {
+  id: string;
+  groupIds: readonly string[];
+}
+
+/** The `GroupNode` for group `gid` with these members. */
+export const groupNodeOf = (
   gid: string,
-  members: readonly LogEntry[],
-  side: "before" | "after",
-): GroupNode => {
-  const paths: EntryPath[] = members.map((entry) => {
-    const arr =
-      ((side === "before" ? entry.before : entry.after).groupIds as
-        | readonly string[]
-        | undefined) ?? [];
-    const idx = arr.indexOf(gid);
-    return {
-      elementId: entry.elementId,
-      // Everything inner to `gid` is the path-inside-gid.
-      pathInside: arr.slice(0, idx === -1 ? 0 : idx) as string[],
-    };
-  });
-  return buildGroupNode(gid, paths);
-};
+  members: readonly GroupMember[],
+): GroupNode =>
+  buildGroupNode(
+    gid,
+    members.map(({ id, groupIds }) => {
+      const idx = groupIds.indexOf(gid);
+      return {
+        elementId: id,
+        // Everything inner to `gid` is the path-inside-gid.
+        pathInside: groupIds.slice(0, idx === -1 ? 0 : idx) as string[],
+      };
+    }),
+  );
 
 /**
- * Identify the parent group id for a group / ungroup event. The
- * parent is whichever gid sits immediately outer to `gid` in each
- * member's `groupIds`. All members should have the same parent (a
- * group occupies one place in the tree); we trust the first member.
- *
- * Returns `null` if `gid` is at the outermost position (no parent).
+ * The group immediately outside `gid` in its members' `groupIds`, or null
+ * if `gid` is outermost. All members should have the same parent (a group
+ * occupies one place in the tree); we trust the first member.
  */
-export const getParentGroupId = (
+export const parentGroupOf = (
   gid: string,
-  members: readonly LogEntry[],
-  side: "before" | "after",
+  members: readonly GroupMember[],
 ): string | null => {
-  if (members.length === 0) {
-    return null;
-  }
-  const first = members[0];
-  const arr =
-    ((side === "before" ? first.before : first.after).groupIds as
-      | readonly string[]
-      | undefined) ?? [];
-  const idx = arr.indexOf(gid);
-  if (idx < 0 || idx + 1 >= arr.length) {
-    return null;
-  }
-  return arr[idx + 1];
+  const groupIds = members[0]?.groupIds ?? [];
+  const idx = groupIds.indexOf(gid);
+  return idx < 0 || idx + 1 >= groupIds.length ? null : groupIds[idx + 1];
 };

@@ -17,11 +17,15 @@ import {
 } from "../components/icons";
 import { t } from "../i18n";
 import { getShortcutKey } from "../shortcut";
+import { elementChangeOps } from "../versionLog/elementChangeOps";
 
 import { register } from "./register";
 
+const recordReorder = elementChangeOps("reorder");
+
 export const actionSendBackward = register({
   name: "sendBackward",
+  versionLog: recordReorder,
   label: "labels.sendBackward",
   keywords: ["move down", "zindex", "layer"],
   icon: SendBackwardIcon,
@@ -52,6 +56,7 @@ export const actionSendBackward = register({
 
 export const actionBringForward = register({
   name: "bringForward",
+  versionLog: recordReorder,
   label: "labels.bringForward",
   keywords: ["move up", "zindex", "layer"],
   icon: BringForwardIcon,
@@ -82,6 +87,7 @@ export const actionBringForward = register({
 
 export const actionSendToBack = register({
   name: "sendToBack",
+  versionLog: recordReorder,
   label: "labels.sendToBack",
   keywords: ["move down", "zindex", "layer"],
   icon: SendToBackIcon,
@@ -119,6 +125,7 @@ export const actionSendToBack = register({
 
 export const actionBringToFront = register({
   name: "bringToFront",
+  versionLog: recordReorder,
   label: "labels.bringToFront",
   keywords: ["move up", "zindex", "layer"],
   icon: BringToFrontIcon,

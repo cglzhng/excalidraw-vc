@@ -491,9 +491,14 @@ export type ConsequenceReason =
   | { kind: "gap-alignment"; axis: "x" | "y" }
   | { kind: "group" };
 
-/** An op absorbed into the one that caused it, with that cause named. */
+/**
+ * An op absorbed into the one that caused it, with that cause named:
+ * `consequenceReason` is the relationship it followed by, and `via` the
+ * element it followed — the cause itself, or a follower in between.
+ */
 export type ConsequentOp = LogOperation & {
   consequenceReason?: ConsequenceReason;
+  via?: string;
 };
 
 const MOVEMENT_KINDS: ReadonlySet<LogOperation["kind"]> = new Set([
@@ -683,28 +688,28 @@ export interface LogMoment {
   /** Wall-clock time the moment was observed, ms since epoch. */
   timestamp: number;
   /**
-   * Semantic operations derived from the raw store delta. May be empty
-   * only if classification produced no operations (currently impossible
-   * since `create` / `delete` always classify and `raw` is a catch-all).
+   * What the change's hooks recorded, with a `create` / `delete` for each
+   * element the increment added or removed. Never empty: an increment
+   * nothing recorded gets no Moment.
    */
   operations: LogOperation[];
   /** Pre-computed tallies — handy for the card header. */
   counts: { create: number; update: number; delete: number };
   /**
-   * The unclassified entries `operations` came from, kept so a further move
-   * or resize of the same thing can be combined into this moment
-   * (`combineMoves.ts`).
+   * Every element the moment's gesture reached through hard alignments
+   * and groups, moved or not — what it was coupled to while it happened.
+   * Recorded by the drag hook; absent for anything else.
    */
-  entries: readonly LogEntry[];
+  coupled?: readonly string[];
   /**
    * This moment as it was before the last move or resize was combined into
    * it, under the same id. Undo steps back to it (`VersionLog.undo`).
    */
   previous?: LogMoment;
   /**
-   * The original store delta this moment was derived from — the latest, for
-   * one that several were combined into, where `entries` has the whole change.
-   * Unused but retained for debugging.
+   * The store delta of the increment this moment was recorded for — the
+   * latest, for one that several were combined into. Unused but retained
+   * for debugging.
    */
   delta: StoreDelta;
 }

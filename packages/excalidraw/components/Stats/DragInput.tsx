@@ -15,6 +15,7 @@ import type {
 
 import type { Scene } from "@excalidraw/element";
 
+import { elementChangeOps } from "../../versionLog/elementChangeOps";
 import { useApp, useExcalidrawSetAppState } from "../App";
 import { InlineIcon } from "../InlineIcon";
 
@@ -96,6 +97,16 @@ const StatsDragInput = <
 
   const [inputValue, setInputValue] = useState(value.toString());
 
+  /** Record for the version log what the change did since `before`: a font
+   * size as `raw`, anything else as the elements it was made to moving. */
+  const recordChange = (edited: readonly E[], before: ElementsMap) => {
+    if (property === "fontSize") {
+      app.recordChangesSince(before, elementChangeOps());
+    } else {
+      app.recordMovement(new Set(edited.map((el) => el.id)), before);
+    }
+  };
+
   const stateRef = useRef<{
     originalAppState: AppState;
     originalElements: readonly E[];
@@ -170,6 +181,7 @@ const StatsDragInput = <
         app,
         setAppState,
       });
+      recordChange(elements, originalElementsMap);
       app.syncActionResult({
         captureUpdate: CaptureUpdateAction.IMMEDIATELY,
       });
@@ -318,6 +330,9 @@ const StatsDragInput = <
                 false,
               );
 
+              if (originalElements && originalElementsMap) {
+                recordChange(originalElements, originalElementsMap);
+              }
               app.syncActionResult({
                 captureUpdate: CaptureUpdateAction.IMMEDIATELY,
               });

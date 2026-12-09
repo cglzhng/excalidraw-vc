@@ -58,11 +58,16 @@ import type { Radians } from "@excalidraw/math";
 
 import { getDefaultAppState } from "../appState";
 import { getSelectionStateForElements } from "../components/App.selection";
+import { elementChangeOps } from "../versionLog/elementChangeOps";
 
 import { register } from "./register";
 
 import type { ActionResult } from "./types";
 import type { AppClassProperties, AppState } from "../types";
+
+// binding or freeing a text, and the layout that goes with it, as `raw` (a
+// container made to wrap one is a `create`)
+const recordBoundText = elementChangeOps();
 
 /**
  * Frees the container's text as it rendered: wrapped the same, at a fixed
@@ -97,6 +102,7 @@ export const actionUnbindText = register({
   name: "unbindText",
   label: "labels.unbindText",
   trackEvent: { category: "element" },
+  versionLog: recordBoundText,
   predicate: (elements, appState, _, app) => {
     const selectedElements = app.scene.getSelectedElements(appState);
 
@@ -149,6 +155,7 @@ export const actionBindText = register({
   name: "bindText",
   label: "labels.bindText",
   trackEvent: { category: "element" },
+  versionLog: recordBoundText,
   predicate: (elements, appState, _, app) => {
     const selectedElements = app.scene.getSelectedElements(appState);
 
@@ -318,6 +325,7 @@ export const actionWrapTextInContainer = register({
   name: "wrapTextInContainer",
   label: "labels.createContainerFromText",
   trackEvent: { category: "element" },
+  versionLog: recordBoundText,
   predicate: (elements, appState, _, app) => {
     const selectedElements = app.scene.getSelectedElements(appState);
     const someTextElements = selectedElements.some(

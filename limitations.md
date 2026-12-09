@@ -241,15 +241,17 @@ do, so undoing one of them only shortens it, and the rest is held by the redo
 stack alone — which the next change clears. Deliberate: keeping them would put
 the separate steps back in the log.
 
-**Lines and freehand drawings don't combine their resizes.** Resizing one
-changes its points, which the log has no resize op for and records as `raw`,
-and only moves and resizes are combined. A multi-element or group resize with
-one among what it resizes stays apart for the same reason.
+**A font size set from the Stats panel is recorded as `raw`.** The log has no
+op for a font size, so the card lists the property rather than describing the
+change. The panel's other fields are recorded as moves and resizes.
 
-**Scaling text from the Stats panel is recorded as `raw`.** It writes just what
-picking a font size does, and what tells the two apart is a resize handle being
-let go (`isResizeGesture`). Dragging a handle, or setting only the width of
-text, is a resize.
+**A change no hook records is undone by the next replay.** The log takes a
+Moment's ops from the code that made the change (`recorder.ts`), so a write
+nothing records gets no Moment, and every replay — a skip, a jump, an undo —
+rebuilds the scene without it. Not hooked: a font load refitting text, an
+image's initialisation, the elbow re-route on clicking a selected elbow arrow,
+loading a scene, and the host's `updateScene` calls. Each logs a console
+warning naming what it dropped.
 
 **A redo cancelled in conflict resolution can't be redone.** A redo opens a
 session only if something was skipped by hand after the undo: draw A, recolour
@@ -284,18 +286,17 @@ replay it, but then the stand-in drags and is dragged through history it had no
 part in, and placement there works from where things stood at the time, so
 picking a stand-in that lines up on screen could move things a long way.
 
-**Only what moved through a missing element is kept; what it held still isn't.**
-A follower whose path to the gesture ran through a now-missing element keeps
-its recorded move (`promoteOrphanedFollowers`), so it lands where it did with
-the element there. But the log records only what moved: an element the missing
-one held in place — an anchor, a partner whose follow it refused, a gap it
-clamped — has no entry to keep, so without it the solve is free to move that
-partner where it didn't move before. The test for "through the missing element"
-is also coarse: an op whose recording moved a now-missing element promotes
-every follower the solve can't reach, so one cut off by a separately skipped
-lock in the same Moment is promoted too. Telling them apart would need the path
-each follower was reached by, which the recording doesn't keep (and a gap chain
-links every member to every other, so the path wouldn't say much there).
+**Only what moved around a missing element is kept; what it held still isn't.**
+When anything a Moment's gesture was coupled to is missing, every follower it
+recorded keeps its recorded move (`placeRecordedFollowers`), so it lands where
+it did with the element there. But the log records only what moved: an element
+the missing one held in place — an anchor, a partner whose follow it refused, a
+gap it clamped — has no op to keep, so without it the solve is free to move
+that partner where it didn't move before. The test is also all or nothing: a
+follower cut off by a separately skipped lock in the same Moment keeps its
+recorded move too, and doesn't let go. Telling them apart would mean walking
+each follower's `via` back to the gesture to see whether the path ran through
+the missing element.
 
 **Broken alignments are only reported during a resolution session.** While one
 is open, the bar counts the hard links and gap chains that no longer hold and

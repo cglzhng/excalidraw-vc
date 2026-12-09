@@ -13,7 +13,9 @@ import type { Scene } from "@excalidraw/element";
 
 import { t } from "../i18n";
 import { getSelectedElements } from "../scene";
+import { elementChangeOps } from "../versionLog/elementChangeOps";
 
+import { useApp } from "./App";
 import DialogActionButton from "./DialogActionButton";
 import { TextField } from "./TextField";
 import { IconButton } from "./IconButton";
@@ -35,6 +37,7 @@ const ElementLinkDialog = ({
   onClose?: () => void;
   generateLinkForSelection: AppProps["generateLinkForSelection"];
 }) => {
+  const app = useApp();
   const elementsMap = scene.getNonDeletedElementsMap();
   const originalLink = elementsMap.get(sourceElementId)?.link ?? null;
 
@@ -68,6 +71,10 @@ const ElementLinkDialog = ({
   ]);
 
   const handleConfirm = useCallback(() => {
+    // the link, as `raw`; it reaches the store with the next change that
+    // commits
+    const source = elementsMap.get(sourceElementId);
+    const before = new Map(source ? [[source.id, { ...source }]] : []);
     if (nextLink && nextLink !== elementsMap.get(sourceElementId)?.link) {
       const elementToLink = elementsMap.get(sourceElementId);
       elementToLink &&
@@ -83,9 +90,10 @@ const ElementLinkDialog = ({
           link: null,
         });
     }
+    app.recordChangesSince(before, elementChangeOps());
 
     onClose?.();
-  }, [sourceElementId, nextLink, elementsMap, linkEdited, scene, onClose]);
+  }, [sourceElementId, nextLink, elementsMap, linkEdited, scene, onClose, app]);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {

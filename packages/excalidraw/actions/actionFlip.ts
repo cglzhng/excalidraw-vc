@@ -25,16 +25,23 @@ import type {
 import { getSelectedElements } from "../scene";
 
 import { flipHorizontal, flipVertical } from "../components/icons";
+import { elementChangeOps } from "../versionLog/elementChangeOps";
 
 import { register } from "./register";
 
 import type { AppClassProperties, AppState } from "../types";
+
+// A flip mirrors each element across the selection's box, which for most is
+// a move and for a line an edit of its points; it can rebind arrows. An
+// image's `scale` and frame membership are `raw`.
+const recordFlip = elementChangeOps("movement", "binding");
 
 export const actionFlipHorizontal = register({
   name: "flipHorizontal",
   label: "labels.flipHorizontal",
   icon: flipHorizontal,
   trackEvent: { category: "element" },
+  versionLog: recordFlip,
   perform: (elements, appState, _, app) => {
     return {
       elements: updateFrameMembershipOfSelectedElements(
@@ -60,6 +67,7 @@ export const actionFlipVertical = register({
   label: "labels.flipVertical",
   icon: flipVertical,
   trackEvent: { category: "element" },
+  versionLog: recordFlip,
   perform: (elements, appState, _, app) => {
     return {
       elements: updateFrameMembershipOfSelectedElements(

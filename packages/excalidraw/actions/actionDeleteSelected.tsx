@@ -33,6 +33,7 @@ import { IconButton } from "../components/IconButton";
 import { useStylesPanelMode } from "../components/App";
 
 import { selectGroupsForSelectedElements } from "../components/App.selection";
+import { elementChangeOps } from "../versionLog/elementChangeOps";
 
 import { register } from "./register";
 
@@ -222,6 +223,10 @@ export const actionDeleteSelected = register<{
   label: "labels.delete",
   icon: TrashIcon,
   trackEvent: { category: "element", action: "delete" },
+  // what deleting does to the survivors (the deletions themselves come
+  // from the increment) — the alignments and bindings it releases — or a
+  // point deleted in the linear editor
+  versionLog: elementChangeOps("alignment", "binding", "movement"),
   perform: (elements, appState, formData, app) => {
     if (appState.selectedLinearElement?.isEditing) {
       const { elementId, selectedPointsIndices } =

@@ -2,12 +2,15 @@ import React from "react";
 
 import { isPromiseLike } from "@excalidraw/common";
 
+import { CaptureUpdateAction } from "@excalidraw/element";
+
 import type {
   ExcalidrawElement,
   OrderedExcalidrawElement,
 } from "@excalidraw/element/types";
 
 import { trackEvent } from "../analytics";
+import { recordElementChanges } from "../versionLog/elementChangeOps";
 
 import type { AppClassProperties, AppState } from "../types";
 import type {
@@ -89,6 +92,42 @@ export class ActionManager {
   private isActionBlockedByViewportTransition = (action: Action) =>
     action.navigation === true && this.app.viewport.isLockedTransitionPending;
 
+  /** Run `action`, recording what it changes for the version log if it says
+   * how (`Action.versionLog`). */
+  private perform(
+    action: Action,
+    elements: readonly OrderedExcalidrawElement[],
+    appState: Readonly<AppState>,
+    value: any,
+  ) {
+    const build = action.versionLog;
+    // copies, since an action may mutate elements in place
+    const before = build && new Map(elements.map((el) => [el.id, { ...el }]));
+    const result = action.perform(elements, appState, value, this.app);
+    if (build && before) {
+      const record = (result: ActionResult) => {
+        if (
+          result &&
+          result.elements &&
+          result.captureUpdate !== CaptureUpdateAction.NEVER
+        ) {
+          recordElementChanges(
+            this.app.versionLog.recorder,
+            before,
+            result.elements,
+            build,
+          );
+        }
+      };
+      if (isPromiseLike(result)) {
+        result.then(record);
+      } else {
+        record(result);
+      }
+    }
+    return result;
+  }
+
   handleKeyDown(event: React.KeyboardEvent | KeyboardEvent) {
     if (!this.app.isInteractionEnabled() && !this.app.isNavigationEnabled()) {
       return false;
@@ -144,7 +183,7 @@ export class ActionManager {
 
     event.preventDefault();
     event.stopPropagation();
-    this.updater(data[0].perform(elements, appState, value, this.app));
+    this.updater(this.perform(action, elements, appState, value));
     return true;
   }
 
@@ -173,7 +212,7 @@ export class ActionManager {
 
     trackAction(action, source, appState, elements, this.app, value);
 
-    this.updater(action.perform(elements, appState, value, this.app));
+    this.updater(this.perform(action, elements, appState, value));
   }
 
   /**
@@ -209,11 +248,11 @@ export class ActionManager {
         );
 
         this.updater(
-          action.perform(
+          this.perform(
+            action,
             this.getElementsIncludingDeleted(),
             this.getAppState(),
             formState,
-            this.app,
           ),
         );
       };

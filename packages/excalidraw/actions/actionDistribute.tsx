@@ -27,10 +27,14 @@ import { t } from "../i18n";
 import { isSomeElementSelected } from "../scene";
 
 import { getShortcutKey } from "../shortcut";
+import { elementChangeOps } from "../versionLog/elementChangeOps";
 
 import { register } from "./register";
 
 import type { AppClassProperties, AppState, UIAppState } from "../types";
+
+// as aligning: the elements moved, and frame membership as `raw`
+const recordDistribute = elementChangeOps("movement");
 
 const enableActionGroup = (appState: UIAppState, app: AppClassProperties) => {
   const selectedElements = app.scene.getSelectedElements(appState);
@@ -75,6 +79,7 @@ export const distributeHorizontally = register({
   name: "distributeHorizontally",
   label: "labels.distributeHorizontally",
   trackEvent: { category: "element" },
+  versionLog: recordDistribute,
   perform: (elements, appState, _, app) => {
     return {
       appState,
@@ -106,6 +111,7 @@ export const distributeVertically = register({
   name: "distributeVertically",
   label: "labels.distributeVertically",
   trackEvent: { category: "element" },
+  versionLog: recordDistribute,
   perform: (elements, appState, _, app) => {
     return {
       appState,

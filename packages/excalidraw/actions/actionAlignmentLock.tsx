@@ -6,6 +6,8 @@ import {
 
 import type { ExcalidrawElement } from "@excalidraw/element/types";
 
+import { elementChangeOps } from "../versionLog/elementChangeOps";
+
 import { register } from "./register";
 
 /**
@@ -29,6 +31,7 @@ export const actionUnlockAlignment = register({
   name: "unlockAlignment",
   label: "labels.unlockAlignment",
   trackEvent: { category: "element" },
+  versionLog: elementChangeOps("alignment"),
   predicate: (elements, appState, _appProps, app) =>
     app.scene
       .getSelectedElements(appState)

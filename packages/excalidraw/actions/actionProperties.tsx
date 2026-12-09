@@ -166,6 +166,7 @@ import {
 } from "../hooks/useTextEditorFocus";
 
 import { getShortcutKey } from "../shortcut";
+import { elementChangeOps } from "../versionLog/elementChangeOps";
 
 import {
   getColorTargetAppStateUpdates,
@@ -362,6 +363,7 @@ export const actionChangeStrokeColor = register<
   Partial<AppState> & { color?: string }
 >({
   name: "changeStrokeColor",
+  versionLog: elementChangeOps("restyle"),
   label: "labels.stroke",
   trackEvent: false,
   perform: (elements, appState, value) => {
@@ -441,6 +443,7 @@ export const actionChangeBackgroundColor = register<
   Partial<AppState> & { color?: string }
 >({
   name: "changeBackgroundColor",
+  versionLog: elementChangeOps("restyle"),
   label: "labels.changeBackground",
   trackEvent: false,
   perform: (elements, appState, value, app) => {
@@ -557,6 +560,7 @@ export const actionChangeBucketFillBackgroundColor = register<
   Pick<AppState, "currentItemBackgroundColor">
 >({
   name: "changeBucketFillBackgroundColor",
+  versionLog: elementChangeOps("restyle"),
   label: "labels.changeBackground",
   trackEvent: false,
   // the bucket fill tool has no element to mutate; it shares
@@ -608,6 +612,7 @@ export const actionChangeBucketFillBackgroundColor = register<
 
 export const actionChangeFillStyle = register<ExcalidrawElement["fillStyle"]>({
   name: "changeFillStyle",
+  versionLog: elementChangeOps("restyle"),
   label: "labels.fill",
   trackEvent: false,
   perform: (elements, appState, value, app) => {
@@ -710,6 +715,7 @@ const getStrokeWidthForElement = (
 
 export const actionChangeStrokeWidth = register<StrokeWidthKey>({
   name: "changeStrokeWidth",
+  versionLog: elementChangeOps("restyle"),
   label: "labels.strokeWidth",
   trackEvent: false,
   perform: (elements, appState, value) => {
@@ -768,6 +774,7 @@ export const actionChangeStrokeWidth = register<StrokeWidthKey>({
 
 export const actionChangeSloppiness = register<ExcalidrawElement["roughness"]>({
   name: "changeSloppiness",
+  versionLog: elementChangeOps("restyle"),
   label: "labels.sloppiness",
   trackEvent: false,
   perform: (elements, appState, value) => {
@@ -822,6 +829,7 @@ export const actionChangeSloppiness = register<ExcalidrawElement["roughness"]>({
 
 export const actionChangeFreedrawMode = register<StrokeVariability>({
   name: "changeFreedrawMode",
+  versionLog: elementChangeOps("restyle"),
   label: "labels.pressure",
   trackEvent: false,
   perform: (elements, appState, value) => {
@@ -905,6 +913,7 @@ export const actionChangeStrokeStyle = register<
   ExcalidrawElement["strokeStyle"]
 >({
   name: "changeStrokeStyle",
+  versionLog: elementChangeOps("restyle"),
   label: "labels.strokeStyle",
   trackEvent: false,
   perform: (elements, appState, value) => {
@@ -958,6 +967,7 @@ export const actionChangeStrokeStyle = register<
 
 export const actionChangeOpacity = register<ExcalidrawElement["opacity"]>({
   name: "changeOpacity",
+  versionLog: elementChangeOps("restyle"),
   label: "labels.opacity",
   trackEvent: false,
   perform: (elements, appState, value) => {
@@ -1009,6 +1019,7 @@ const COMMON_FONT_SIZES: readonly number[] = [
 export const actionChangeFontSize = register<ExcalidrawTextElement["fontSize"]>(
   {
     name: "changeFontSize",
+    versionLog: elementChangeOps("restyle"),
     label: "labels.fontSize",
     trackEvent: false,
     perform: (elements, appState, value, app) => {
@@ -1087,6 +1098,7 @@ export const actionChangeFontSize = register<ExcalidrawTextElement["fontSize"]>(
 
 export const actionDecreaseFontSize = register({
   name: "decreaseFontSize",
+  versionLog: elementChangeOps("restyle"),
   label: "labels.decreaseFontSize",
   icon: fontSizeIcon,
   trackEvent: false,
@@ -1112,6 +1124,7 @@ export const actionDecreaseFontSize = register({
 
 export const actionIncreaseFontSize = register({
   name: "increaseFontSize",
+  versionLog: elementChangeOps("restyle"),
   label: "labels.increaseFontSize",
   icon: fontSizeIcon,
   trackEvent: false,
@@ -1155,6 +1168,7 @@ export const actionChangeFontFamily = register<{
   currentHoveredFontFamily: any;
 }>({
   name: "changeFontFamily",
+  versionLog: elementChangeOps("restyle"),
   label: "labels.fontFamily",
   trackEvent: false,
   perform: (elements, appState, value, app) => {
@@ -1545,6 +1559,7 @@ export const actionChangeFontFamily = register<{
 
 export const actionChangeTextAlign = register<TextAlign>({
   name: "changeTextAlign",
+  versionLog: elementChangeOps("restyle"),
   label: "Change text alignment",
   trackEvent: false,
   perform: (elements, appState, value, app) => {
@@ -1647,6 +1662,7 @@ export const actionChangeTextAlign = register<TextAlign>({
 
 export const actionChangeVerticalAlign = register<VerticalAlign>({
   name: "changeVerticalAlign",
+  versionLog: elementChangeOps("restyle"),
   label: "Change vertical alignment",
   trackEvent: { category: "element" },
   perform: (elements, appState, value, app) => {
@@ -1748,6 +1764,7 @@ export const actionChangeVerticalAlign = register<VerticalAlign>({
 
 export const actionChangeRoundness = register<"sharp" | "round">({
   name: "changeRoundness",
+  versionLog: elementChangeOps("restyle"),
   label: "Change edge roundness",
   trackEvent: false,
   perform: (elements, appState, value) => {
@@ -1947,6 +1964,7 @@ export const actionChangeArrowhead = register<{
   type: Arrowhead;
 }>({
   name: "changeArrowhead",
+  versionLog: elementChangeOps("restyle"),
   label: "Change arrowheads",
   trackEvent: false,
   perform: (elements, appState, value, app) => {
@@ -2042,6 +2060,7 @@ export const actionChangeArrowhead = register<{
 
 export const actionChangeArrowProperties = register({
   name: "changeArrowProperties",
+  versionLog: elementChangeOps("restyle"),
   label: "Change arrow properties",
   trackEvent: false,
   perform: (elements, appState, value, app) => {
@@ -2061,6 +2080,8 @@ export const actionChangeArrowProperties = register({
 
 export const actionChangeArrowType = register<keyof typeof ARROW_TYPE>({
   name: "changeArrowType",
+  // reroutes the arrow, and may bind or free its ends
+  versionLog: elementChangeOps("restyle", "movement", "binding"),
   label: "Change arrow types",
   trackEvent: false,
   perform: (elements, appState, value, app) => {

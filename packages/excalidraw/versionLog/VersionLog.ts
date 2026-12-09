@@ -1,23 +1,14 @@
 import { Emitter } from "@excalidraw/common";
 
 import type { DurableIncrement } from "@excalidraw/element";
-import type {
-  ExcalidrawElement,
-  OrderedExcalidrawElement,
-} from "@excalidraw/element/types";
+import type { ExcalidrawElement } from "@excalidraw/element/types";
 
 import { applyOpsToScene } from "./applyOps";
-import { classifyEntries } from "./classify";
-import { combineMovementEntries, movementTargets } from "./combineMoves";
+import { combineMoments } from "./combineMoves";
+import { VersionLogRecorder } from "./recorder";
 import { getOperationElementIds } from "./types";
 
-import type {
-  LogEntry,
-  LogMoment,
-  LogOperation,
-  LogPropertyMap,
-  Remap,
-} from "./types";
+import type { LogMoment, LogOperation, Remap } from "./types";
 
 type DurableIncrementEmitter = Emitter<[DurableIncrement]>;
 
@@ -48,23 +39,10 @@ export type UndoneChange =
  * `Scene`. Implementations typically wrap `app.scene`.
  */
 export interface VersionLogSceneContext {
-  /** Returns the post-change element by id, or `undefined`. */
+  /** Returns the post-change element by id, deleted or not. */
   getElement: (id: string) => ExcalidrawElement | undefined;
   /** Returns the iterable of all non-deleted elements in the current scene. */
   getAllElements: () => Iterable<ExcalidrawElement>;
-  /**
-   * The currently-selected element ids. Read at ingest time (i.e. when
-   * the gesture commits), so this is the set the user directly
-   * manipulated — used by the classifier to tell a driver apart from an
-   * element that only followed via a hard-alignment link.
-   */
-  getSelectedElementIds: () => ReadonlySet<string>;
-  /**
-   * Whether the change being ingested was made by dragging a resize handle.
-   * Dragging a text element's corner and picking it a font size write the
-   * same things, so the increment alone can't say which it was.
-   */
-  isResizeGesture?: () => boolean;
 }
 
 /**
@@ -78,11 +56,12 @@ const DEFAULT_MAX_MOMENTS = 1000;
  */
 export class VersionLog {
   public readonly onChangeEmitter = new Emitter<[]>();
+  /** Where changes record their ops for the next increment to take. */
+  public readonly recorder = new VersionLogRecorder();
 
   private moments: LogMoment[] = [];
   private readonly maxMoments: number;
   private unsubscribe: (() => void) | null = null;
-  private nextEntrySeq = 0;
   /**
    * The id of the moment the document is currently at. `null` when
    * the log is empty.
@@ -184,9 +163,9 @@ export class VersionLog {
 
   /**
    * Attach to Ecalidraw store's durable-increment emitter.
-   * 
-   * The `scene` context is used at ingest time for group detection (we need to
-   * know how many elements belong to a group, not just how many changed).
+   *
+   * The `scene` context gives deferred recordings the elements as
+   * committed, and is read on the first ingest to capture the baseline.
    */
   public subscribe(
     emitter: DurableIncrementEmitter,
@@ -489,6 +468,7 @@ export class VersionLog {
   }
 
   public clear() {
+    this.recorder.clear();
     if (
       this.moments.length === 0 &&
       this.currentMomentId === null &&
@@ -542,9 +522,9 @@ export class VersionLog {
   }
 
   /**
-   * On any user action: convert the resulting durable increment from Excalidraw
-   * into a `LogMoment` and prepend it, or fold it into the newest one if both
-   * only move, or only resize, the same thing (`combineWithHead`).
+   * On any user action: take what its hooks recorded (`recorder`) as a
+   * `LogMoment` for the resulting durable increment, and prepend it, or fold
+   * it into the newest one if both only move, or only resize, the same thing.
    */
   private ingest(increment: DurableIncrement, scene: VersionLogSceneContext) {
     // Debug
@@ -565,67 +545,87 @@ export class VersionLog {
       }
     }
 
-    const rawEntries: LogEntry[] = [];
-    const counts = { create: 0, update: 0, delete: 0 };
-
-    for (const [elementId, delta] of Object.entries(added)) {
-      rawEntries.push(
-        this.makeEntry(
-          "create",
-          elementId,
-          {},
-          delta.inserted as LogPropertyMap,
-        ),
-      );
-      counts.create += 1;
-    }
-    for (const [elementId, delta] of Object.entries(removed)) {
-      rawEntries.push(
-        this.makeEntry(
-          "delete",
-          elementId,
-          delta.deleted as LogPropertyMap,
-          {},
-        ),
-      );
-      counts.delete += 1;
-    }
-    for (const [elementId, delta] of Object.entries(updated)) {
-      rawEntries.push(
-        this.makeEntry(
-          "update",
-          elementId,
-          delta.deleted as LogPropertyMap,
-          delta.inserted as LogPropertyMap,
-        ),
-      );
-      counts.update += 1;
-    }
-
-    if (rawEntries.length === 0) {
+    const counts = {
+      create: Object.keys(added).length,
+      update: Object.keys(updated).length,
+      delete: Object.keys(removed).length,
+    };
+    const changedIds = new Set([
+      ...Object.keys(added),
+      ...Object.keys(updated),
+      ...Object.keys(removed),
+    ]);
+    // an increment of app state alone leaves what was recorded waiting for
+    // the one that carries its elements
+    if (changedIds.size === 0) {
       return;
     }
-    this.addTouchedElementIds(rawEntries.map((entry) => entry.elementId));
+    // Stamped by every replay whether or not a Moment takes it, so a replay
+    // takes back a change no hook recorded rather than losing to its version.
+    this.addTouchedElementIds(changedIds);
 
-    const groupSizeCache: Map<string, number> = new Map();
-    for (const el of scene.getAllElements()) {
-      for (const gid of el.groupIds) {
-        groupSizeCache.set(gid, (groupSizeCache.get(gid) ?? 0) + 1);
-      }
-    }
-
-    const operations = classifyEntries(
-      rawEntries,
-      changedElements,
-      groupSizeCache,
-      scene.getSelectedElementIds(),
-      scene.isResizeGesture?.(),
+    // An op naming nothing this increment changed was recorded for a change
+    // that wrote nothing, which made no increment of its own.
+    const { ops: recorded, coupled } = this.recorder.flush(
+      (id) => changedElements[id] ?? scene.getElement(id),
     );
+    const touched = recorded.filter((op) =>
+      getOperationElementIds(op).some((id) => changedIds.has(id)),
+    );
+    if (touched.length < recorded.length) {
+      // eslint-disable-next-line no-console
+      console.warn(
+        "[version-log] dropped ops for a change that wrote nothing:",
+        recorded.filter((op) => !touched.includes(op)),
+      );
+    }
+    // A `raw` op on an element this increment made says nothing its `create`
+    // doesn't: one made and edited before the store took it (a text typed into
+    // as it is drawn) is created as it ended up.
+    const kept = touched.filter(
+      (op) => op.kind !== "raw" || !added[op.entry.elementId],
+    );
+    // Elements coming and going are taken from the increment itself rather
+    // than from hooks: a create or delete op is the element's values and
+    // nothing more, which is exactly what the store has. Creates go first,
+    // so what was recorded can name what they made, and deletes last.
+    const operations = [
+      ...lifecycleOps(increment, "create"),
+      ...kept,
+      ...lifecycleOps(increment, "delete"),
+    ];
 
-    // The classifier can empty an increment out: an increment whose only
-    // content is a rebuilt-but-identical `alignments` / `gapAlignments`
-    // array describes no change a user made, so it gets no Moment rather
-    // than an empty card.
+    // A change no hook recorded gets no Moment, and so is undone by the
+    // next replay. Named here so the missing hook can be found.
+    const named = new Set(operations.flatMap(getOperationElementIds));
+    // bookkeeping that follows from a recorded change: an arrow's binding
+    // written onto what it binds to
+    const onlyBookkeeping = (id: string) =>
+      !!updated[id] &&
+      Object.keys({ ...updated[id].inserted, ...updated[id].deleted }).every(
+        (key) => key === "boundElements",
+      );
+    const unrecorded = [...changedIds].filter(
+      (id) => !named.has(id) && !onlyBookkeeping(id),
+    );
+    if (unrecorded.length > 0) {
+      // eslint-disable-next-line no-console
+      console.warn(
+        operations.length === 0
+          ? "[version-log] no hook recorded this change; dropped:"
+          : "[version-log] a hook left part of this change unrecorded:",
+        Object.fromEntries(
+          unrecorded.map((id) => [
+            id,
+            Object.keys({
+              ...(added[id]?.inserted ?? {}),
+              ...(updated[id]?.inserted ?? {}),
+              ...(removed[id]?.deleted ?? {}),
+            }),
+          ]),
+        ),
+      );
+    }
     if (operations.length === 0) {
       return;
     }
@@ -635,7 +635,7 @@ export class VersionLog {
       timestamp: Date.now(),
       operations,
       counts,
-      entries: rawEntries,
+      ...(coupled.length > 0 && { coupled }),
       // retained for revert / branch — see VERSION_CONTROL_PLAN.md.
       delta: increment.delta,
     };
@@ -681,17 +681,24 @@ export class VersionLog {
       }
     }
 
-    const combined = this.combineWithHead(
-      logMoment,
-      changedElements,
-      groupSizeCache,
-      scene,
-    );
-    if (combined) {
-      this.moments = [combined, ...this.moments.slice(1)];
-    } else {
-      this.moments = [logMoment, ...this.moments];
-    }
+    // A further move or resize of what the head moved or resized is folded
+    // into it (`combineMoves.ts`) — but not into a skipped head, whose change
+    // isn't in the scene the new one started from, nor one the last replay
+    // had to skip an op of.
+    const head = this.moments[0];
+    const combined =
+      head &&
+      !this.inactiveMomentIds.has(head.id) &&
+      !head.operations.some((op) => this.skippedByReplay.has(op))
+        ? combineMoments(
+            head,
+            logMoment,
+            (id) => changedElements[id] ?? scene.getElement(id),
+          )
+        : null;
+    this.moments = combined
+      ? [combined, ...this.moments.slice(1)]
+      : [logMoment, ...this.moments];
     if (this.moments.length > this.maxMoments) {
       this.moments.length = this.maxMoments;
     }
@@ -703,96 +710,40 @@ export class VersionLog {
 
     this.onChangeEmitter.trigger();
   }
-
-  /**
-   * The head moment with `next` folded into it, if `next` only moves what
-   * the head moved, or resizes what it resized (`combineMoves.ts`), or
-   * `null` if it is a moment of its own. The combined moment keeps the
-   * head's id, and the head itself as the version undo steps back to.
-   *
-   * A skipped head is never combined with — its change isn't in the scene the
-   * new one started from — and neither is one the last replay had to skip
-   * an op of.
-   */
-  private combineWithHead(
-    next: LogMoment,
-    changedElements: Record<string, OrderedExcalidrawElement>,
-    groupSizeCache: Map<string, number>,
-    scene: VersionLogSceneContext,
-  ): LogMoment | null {
-    const head = this.moments[0];
-    if (
-      !head ||
-      this.inactiveMomentIds.has(head.id) ||
-      head.operations.some((op) => this.skippedByReplay.has(op))
-    ) {
-      return null;
-    }
-    const entries = combineMovementEntries(
-      head,
-      next.entries,
-      next.operations,
-      scene.getElement,
-    );
-    if (!entries) {
-      return null;
-    }
-
-    // a follower only the head's gesture carried isn't in this increment
-    const elements = { ...changedElements };
-    for (const { elementId } of entries) {
-      const element = elements[elementId] ?? scene.getElement(elementId);
-      if (element) {
-        elements[elementId] = element as OrderedExcalidrawElement;
-      }
-    }
-    const operations = classifyEntries(
-      entries,
-      elements,
-      groupSizeCache,
-      scene.getSelectedElementIds(),
-      scene.isResizeGesture?.(),
-    );
-    // A gesture that exactly takes back the one before it leaves its element
-    // unchanged, with any followers that didn't return reading as changes of
-    // their own, and two resizes from opposite sides can add up to a move.
-    // The two stay apart rather than saying that.
-    if (
-      movementTargets(operations, entries, scene.getElement) !==
-      movementTargets(next.operations, next.entries, scene.getElement)
-    ) {
-      return null;
-    }
-    return {
-      id: head.id,
-      timestamp: next.timestamp,
-      operations,
-      counts: { create: 0, update: entries.length, delete: 0 },
-      entries,
-      previous: head,
-      delta: next.delta,
-    };
-  }
-
-  private makeEntry(
-    type: LogEntry["type"],
-    elementId: string,
-    before: LogPropertyMap,
-    after: LogPropertyMap,
-  ): LogEntry {
-    const elementType =
-      (after.type as string | undefined) ?? (before.type as string | undefined);
-
-    return {
-      id: `vle-${this.nextEntrySeq++}`,
-      type,
-      elementId,
-      elementType,
-      before,
-      after,
-    };
-  }
 }
+
+/**
+ * A `create` per element `increment` added, or a `delete` per element it
+ * removed. A create holds the element as committed; a delete holds it as
+ * it was before, which is the committed element with the values the
+ * increment changed put back.
+ */
+const lifecycleOps = (
+  increment: DurableIncrement,
+  kind: "create" | "delete",
+): LogOperation[] => {
+  const { added, removed } = increment.delta.elements;
+  const committed = increment.change.elements;
+  const deltas = kind === "create" ? added : removed;
+  return Object.entries(deltas).flatMap(([elementId, delta]): LogOperation[] => {
+    const element = committed[elementId];
+    if (!element) {
+      return [];
+    }
+    const { updated, ...values } =
+      kind === "create" ? { ...element } : { ...element, ...delta.deleted };
+    return kind === "create"
+      ? [{ kind, elementId, elementType: element.type, values }]
+      : [
+          {
+            kind,
+            elementId,
+            elementType: element.type,
+            lastValues: { ...values, isDeleted: false },
+          },
+        ];
+  });
+};
 
 // Re-export so downstream code (e.g. the panel) can use the helper
 // without importing from `./types` separately.

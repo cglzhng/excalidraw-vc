@@ -42,7 +42,6 @@ import type {
 import { applyOpsToScene } from "./applyOps";
 import { fitLabels } from "./fitLabels";
 import {
-  alignmentReach,
   followAlignments,
   isFollowedOp,
   ownElementIds,
@@ -240,8 +239,8 @@ export const replayActiveOps = (
 /**
  * Rebuild every element's `boundElements` from the relations it is the
  * reverse of: each live arrow's `startBinding` / `endBinding`, and each
- * live label's `containerId`. The log never records the list — an entry
- * carrying only it is bookkeeping (`classify.ts`), since the arrow's or
+ * live label's `containerId`. The log never records the list — a change
+ * of only it is bookkeeping (`elementChangeOps.ts`), since the arrow's or
  * the label's own change is what the user did — so after a replay it
  * would say whatever the baseline or an element's creation left in it.
  * Upstream reads it to find a container's label and the arrows to drag
@@ -318,9 +317,11 @@ const applyMomentTracked = (
     : null;
   const drivers = new Set<string>();
   const strippedFollowers = new Set<string>();
-  // followers taken out of an op that something it moved is missing from,
-  // which `promoteOrphanedFollowers` may hand back
-  const orphanCandidates: ConsequentOp[] = [];
+  // History rewritten around a missing element: where something the gesture
+  // was coupled to is missing, its followers land where it put them
+  // (`placeRecordedFollowers`) rather than being derived without it.
+  const rewritten = !!moment.coupled?.some((id) => !isLive(snapshot, id));
+  const recordedFollowers: ConsequentOp[] = [];
 
   // A dropped movement hands what moved with it to the ops after it
   // (`survivingMovement`), which run as though they were the Moment's own.
@@ -403,9 +404,9 @@ const applyMomentTracked = (
     if (isFollowedOp(finalOp)) {
       ownElementIds(finalOp).forEach((id) => drivers.add(id));
       const derived = withoutAlignmentFollowers(finalOp, snapshot);
-      if (getOperationElementIds(op).some((id) => !isLive(snapshot, id))) {
+      if (rewritten) {
         const kept = new Set(derived.op.consequentOps ?? []);
-        orphanCandidates.push(
+        recordedFollowers.push(
           ...(finalOp.consequentOps ?? []).filter((c) => !kept.has(c)),
         );
       }
@@ -439,15 +440,12 @@ const applyMomentTracked = (
     }
   }
 
-  if (before && orphanCandidates.length > 0) {
-    for (const id of promoteOrphanedFollowers(
-      orphanCandidates,
-      before,
-      snapshot,
-      drivers,
-    )) {
-      inPlay.add(id);
-    }
+  for (const id of placeRecordedFollowers(
+    recordedFollowers,
+    snapshot,
+    drivers,
+  )) {
+    inPlay.add(id);
   }
 
   if (before && drivers.size > 0) {
@@ -517,63 +515,32 @@ const isLive = (snapshot: SceneSnapshot, id: string) => {
   return !!el && !el.isDeleted;
 };
 
-/** The axes a recorded follower moved or resized on. */
-const movedAxes = (op: LogOperation): ("x" | "y")[] => {
-  const axes = (x: boolean, y: boolean) =>
-    [x && ("x" as const), y && ("y" as const)].filter(
-      (axis): axis is "x" | "y" => !!axis,
-    );
-  switch (op.kind) {
-    case "move":
-      return axes(op.dx !== 0, op.dy !== 0);
-    case "resize":
-      return axes(
-        op.fromPosition.x !== op.toPosition.x || op.from.width !== op.to.width,
-        op.fromPosition.y !== op.toPosition.y ||
-          op.from.height !== op.to.height,
-      );
-    default:
-      return ["x", "y"];
-  }
-};
-
 /**
- * History rewritten around a missing element: what followed through it
- * follows the cause without it. When an op's recording moved something
- * that is now missing, a follower the solve can no longer reach from the
- * Moment's drivers — its path to them ran through the missing element —
- * takes the move the recording gave it, as a top-level op, and joins the
- * drivers so what is still coupled to it follows from there. A follower
- * still reachable is left to the solve, as is one cut off by a link that
- * was skipped rather than by an element that went missing.
+ * History rewritten around a missing element. When something a Moment's
+ * gesture was coupled to (`LogMoment.coupled`) is missing, the solve can't
+ * say what that element did to the rest, so each follower the recording had
+ * takes the move it recorded, as a top-level op, and joins the drivers so
+ * what is still coupled to it follows from there — A followed B, which
+ * followed C, so without B, A still lands where it did. Where nothing coupled
+ * is missing, followers are derived; a skipped *link* is not a missing
+ * element, so skipping a lock still lets go.
  */
-const promoteOrphanedFollowers = (
-  candidates: readonly ConsequentOp[],
-  before: SceneSnapshot,
+const placeRecordedFollowers = (
+  followers: readonly ConsequentOp[],
   snapshot: SceneSnapshot,
   drivers: Set<string>,
 ): Set<string> => {
-  const live = new Map(
-    [...before].filter(([, el]) => !el.isDeleted),
-  ) as unknown as ElementsMap;
-  const reach = {
-    x: alignmentReach(drivers, "x", live),
-    y: alignmentReach(drivers, "y", live),
-  };
   const changed = new Set<string>();
-  for (const candidate of candidates) {
-    const ids = getOperationElementIds(candidate);
-    const orphaned =
-      ids.every(
+  for (const follower of followers) {
+    const ids = getOperationElementIds(follower);
+    if (
+      !ids.every(
         (id) => isLive(snapshot, id) && !isArrowElement(snapshot.get(id)!),
-      ) &&
-      movedAxes(candidate).some((axis) =>
-        ids.some((id) => !reach[axis].has(id)),
-      );
-    if (!orphaned) {
+      )
+    ) {
       continue;
     }
-    for (const id of applyOpsToScene([candidate], snapshot, "forward")) {
+    for (const id of applyOpsToScene([follower], snapshot, "forward")) {
       changed.add(id);
     }
     ids.forEach((id) => drivers.add(id));

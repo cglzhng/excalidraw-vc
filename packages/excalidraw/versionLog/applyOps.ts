@@ -818,9 +818,8 @@ const applyOpToScene = (
 
     // -------------------- raw fallback --------------------
     case "raw": {
-      // For unclassified entries we have the original before/after
-      // property maps — apply them directly. This is the safety net
-      // for any op we couldn't classify into a semantic kind.
+      // A change no semantic kind claimed keeps its before/after property
+      // maps, which apply directly.
       const entry = op.entry;
       const values = forward ? entry.after : entry.before;
       if (entry.type === "create") {

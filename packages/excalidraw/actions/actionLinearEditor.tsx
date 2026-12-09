@@ -19,6 +19,7 @@ import { DEFAULT_CATEGORIES } from "../components/CommandPalette/CommandPalette"
 import { IconButton } from "../components/IconButton";
 import { lineEditorIcon, polygonIcon } from "../components/icons";
 import { t } from "../i18n";
+import { elementChangeOps } from "../versionLog/elementChangeOps";
 
 import { newElementWith } from "../../element/src/mutateElement";
 
@@ -108,6 +109,9 @@ export const actionTogglePolygon = register({
   category: DEFAULT_CATEGORIES.elements,
   icon: polygonIcon,
   keywords: ["loop"],
+  // closing the line moves its last point onto its first; `polygon` itself
+  // is `raw`
+  versionLog: elementChangeOps("restyle", "movement"),
   label: (elements, appState, app) => {
     const selectedElements = app.scene.getSelectedElements({
       selectedElementIds: appState.selectedElementIds,

@@ -1484,6 +1484,9 @@ export type AppClassProperties = {
   isNavigationEnabled: App["isNavigationEnabled"];
   isUIControlEnabled: App["isUIControlEnabled"];
   versionLog: App["versionLog"];
+  copyElements: App["copyElements"];
+  recordChangesSince: App["recordChangesSince"];
+  recordMovement: App["recordMovement"];
   jumpToVersionLogMoment: App["jumpToVersionLogMoment"];
   toggleVersionLogMoment: App["toggleVersionLogMoment"];
   undoVersionLogMoment: App["undoVersionLogMoment"];
@@ -1567,6 +1570,10 @@ export type PointerDownState = Readonly<{
     // explicit flag for specific scenarios such as:
     // - after lasso selection until the next pointer down
     blockDragging: boolean;
+    // The elements the drag moves itself — the selection and the contents of
+    // any frame in it — as of its latest frame (`dragSelectedElements`), for
+    // the version log, which records the drag at pointer-up
+    movedElementIds: ReadonlySet<string> | null;
   };
   // We need to have these in the state so that we can unsubscribe them
   eventListeners: {

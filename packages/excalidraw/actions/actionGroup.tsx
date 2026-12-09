@@ -45,6 +45,7 @@ import { isSomeElementSelected } from "../scene";
 import { getShortcutKey } from "../shortcut";
 
 import { selectGroupsForSelectedElements } from "../components/App.selection";
+import { elementChangeOps } from "../versionLog/elementChangeOps";
 
 import { register } from "./register";
 
@@ -86,6 +87,7 @@ const enableActionGroup = (appState: UIAppState, app: AppClassProperties) => {
 
 export const actionGroup = register({
   name: "group",
+  versionLog: elementChangeOps("grouping", "reorder"),
   label: "labels.group",
   icon: (appState) => <GroupIcon theme={appState.theme} />,
   trackEvent: { category: "element" },
@@ -217,6 +219,7 @@ export const actionGroup = register({
 
 export const actionUngroup = register({
   name: "ungroup",
+  versionLog: elementChangeOps("grouping", "reorder"),
   label: "labels.ungroup",
   icon: (appState) => <UngroupIcon theme={appState.theme} />,
   trackEvent: { category: "element" },

@@ -4,8 +4,8 @@
  * A label's layout is derived state, as bound arrow ends are
  * (`followBindings.ts`): its font size, wrapping and position follow from
  * the size its author picked (`baseFontSizeVC`) and the container's
- * geometry. The log records only the picked size (`foldBaseFontSizeVC` in
- * `classify.ts`), and whatever layout it does record was right for the
+ * geometry. The log records only the picked size (`changedKeys` in
+ * `elementChangeOps.ts`), and whatever layout it does record was right for the
  * container as it was then. So replay computes the layout afresh, with the
  * live editor's own fit.
  *

@@ -14,6 +14,7 @@ import type { ExcalidrawElement } from "@excalidraw/element/types";
 import { LockedIcon, UnlockedIcon } from "../components/icons";
 
 import { getSelectedElements } from "../scene";
+import { elementChangeOps } from "../versionLog/elementChangeOps";
 
 import { register } from "./register";
 
@@ -24,6 +25,8 @@ const shouldLock = (elements: readonly ExcalidrawElement[]) =>
 
 export const actionToggleElementLock = register({
   name: "toggleElementLock",
+  // `locked` has no op of its own, so it is recorded as `raw`
+  versionLog: elementChangeOps(),
   label: (elements, appState, app) => {
     const selected = app.scene.getSelectedElements({
       selectedElementIds: appState.selectedElementIds,
@@ -159,6 +162,7 @@ export const actionToggleElementLock = register({
 
 export const actionUnlockAllElements = register({
   name: "unlockAllElements",
+  versionLog: elementChangeOps(),
   trackEvent: { category: "canvas" },
   viewMode: false,
   icon: UnlockedIcon,

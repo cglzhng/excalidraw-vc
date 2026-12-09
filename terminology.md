@@ -41,21 +41,30 @@ An element an arrow can attach to (rectangle, ellipse, etc.), as opposed to the 
 
 ### Version log
 The in-memory history of everything that has happened to the scene, newest-first. Owned by the `VersionLog` class
-(`versionLog/VersionLog.ts`). It subscribes to the store's durable increments, classifies each into semantic operations, and exposes them to the sidebar panel. 
+(`versionLog/VersionLog.ts`). It subscribes to the store's durable increments, takes for each the operations its change recorded (see **Recording**), and exposes them to the sidebar panel.
 
 ### Moment
-One atomic entry in the log — the unit the user thinks of as "a single change." (We deliberately avoid Excalidraw's word "increment" here: our moment is a user-facing wrapper, not the same thing.) Corresponds to one Excalidraw `DurableIncrement` (one store commit) — or to a run of them, when each only moves what the one before it moved, or only resizes what it resized, since consecutive moves or resizes of the same thing are combined (`versionLog/combineMoves.ts`) — and is stored as a `LogMoment`: an id, a timestamp, the list
+One atomic entry in the log — the unit the user thinks of as "a single change." (We deliberately avoid Excalidraw's word "increment" here: our moment is a user-facing wrapper, not the same thing.) Corresponds to one Excalidraw `DurableIncrement` (one store commit) — or to a run of them, when each only moves what the one before it moved, or only resizes what it resized, since consecutive moves or resizes of the same thing are combined (`versionLog/combineMoves.ts`, undone one step at a time through `previous`) — and is stored as a `LogMoment`: an id, a timestamp, the list
 of `operations` derived from it, and the raw `delta` it came from. A single moment can hold many operations (a multi-select drag, a paste, a group move).
 
 ### Operation (op)
 A semantic, human-readable description of part of a moment — "moved rectangle by (12, 8)", "grouped 3 elements", "bound arrow start." Modeled as the `LogOperation` discriminated union (`kind: "move"`, `"move-group"`, `"resize"`, `"rotate"`, `"restyle"`, `"create"`, `"delete"`, `"group"`, `"ungroup"`, the `arrow-*` kinds, and `raw`). Operations are what the sidebar renders as rows and what dependency analysis and replay reason about.
 
 ### Entry
-A raw, *unclassified* per-element change straight out of the store
-delta (`LogEntry`): an element id, a `type` (create/update/delete), and
-`before` / `after` property maps. Entries are the classifier's input;
-`operations` are its output. When the classifier can't recognize a
-pattern, the entry survives as a `raw` operation so nothing is lost.
+A per-element change as bare property maps (`LogEntry`): an element id, a
+`type` (create/update/delete), and `before` / `after`. It is the payload
+of a `raw` operation — whatever a change wrote that none of the semantic
+kinds it declared claims, kept so nothing is lost.
+
+### Recording
+How a Moment's operations come about: the code that changes the scene
+records what it did as it does it (`versionLog/recorder.ts`), and the
+next durable increment takes those ops as its Moment. A gesture records a
+*deferred* build, run at the commit against the elements as committed
+(`movementOps.ts`); an action declares the kinds of change it makes
+(`elementChangeOps.ts`). A `create` or `delete` is read off the increment
+itself. A change nothing recorded gets no Moment, so the next replay
+undoes it.
 
 ### Referent
 The element or group an operation acts on and therefore depends on
@@ -115,8 +124,9 @@ Rebuilding the scene by starting from the **baseline** and applying
 operations in order — forward or backward — up to the cursor, skipping
 inactive moments and honoring **remaps**. The core of selective undo
 and jump (`replay.ts` → `replayActiveOps`; application in
-`applyOps.ts`). Replay is deliberately "dumb": it replays recorded
-facts and knows nothing about Excalidraw's own binding/geometry engine.
+`applyOps.ts`). It writes the recorded facts, and derives what follows
+from them — bound arrow ends, alignment followers, label layout — as the
+editor would, since a skipped Moment can leave the recorded values wrong.
 
 ### Apply (forward / backward)
 Executing one operation against a scene snapshot. **Forward** performs
@@ -130,9 +140,11 @@ the same moment — most commonly a bound arrow's geometry shifting
 because the element it's bound to moved, or a label refitted because its
 container was resized. Semantically it's one user
 action, so the follow-on is not shown as its own row; instead it's
-classified into its own `LogOperation`s and stashed on the causing op as
-`consequentOps`, to be replayed alongside it. See `classify.ts` and
-`applyConsequentOps` in `applyOps.ts`.
+recorded as its own `LogOperation` and stashed on the causing op as
+`consequentOps`, naming the element it followed (`via`) and by what
+(`consequenceReason`). See `buildMovementOps` in `movementOps.ts`. Replay
+derives most of them again rather than replaying them (`followAlignments.ts`,
+`followBindings.ts`).
 
 ---
 
@@ -239,13 +251,13 @@ the cursor, so you can see *where* on the canvas a log row acts
 
 ---
 
-## Classification internals
+## Recording internals
 
-### Classifier
-The pass that turns raw **entries** into semantic **operations**
-(`classify.ts` → `classifyEntries`). Runs pre-passes for arrow
-consequences and group/ungroup detection, then per-entry classification,
-then a post-pass to detect group transforms.
+### Coupled
+The elements a Moment's gesture reached through hard alignments and groups,
+moved or not (`LogMoment.coupled`). When one of them is missing at replay,
+the Moment's followers take their recorded moves rather than being derived
+without it.
 
 ### Group / ungroup, group node
 `group` and `ungroup` operations record the affected group as a
@@ -254,16 +266,16 @@ list, so structure is preserved and an ungroup can be correctly redone.
 
 ### Transform matrix
 The 2D affine matrix (`TransformMatrix`) describing an element's
-geometric change between its before- and after-state. Used to recognize
-moves/resizes/rotations and to tell whether several elements received
-the *same* transform (i.e. moved as a group).
+geometric change between its before- and after-state. Used to tell a
+move from a resize or rotation and whether several elements received the
+*same* transform (i.e. moved as a group).
 
-### Tracking props
-Element fields that are noise for semantic classification and are
-ignored (`version`, `versionNonce`, `index`, and `boundElements`).
-`boundElements` is ignored because upstream Excalidraw emits it
-unreliably on unbind; the arrow's own `startBinding` / `endBinding` are
-treated as authoritative for binding state instead.
+### Bookkeeping
+Element fields that are never a change (`BOOKKEEPING` in
+`elementChangeOps.ts`: `version`, `versionNonce`, `updated`,
+`boundElements`, `shortId`, …). `boundElements` is derived from the
+arrows' `startBinding` / `endBinding` and the labels' `containerId`,
+which replay rebuilds it from.
 
 ## Hard alignment
 

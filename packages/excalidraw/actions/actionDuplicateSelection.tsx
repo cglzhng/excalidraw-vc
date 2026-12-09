@@ -27,6 +27,7 @@ import { getShortcutKey } from "../shortcut";
 import { useStylesPanelMode } from "../components/App";
 
 import { getSelectionStateForElements } from "../components/App.selection";
+import { elementChangeOps } from "../versionLog/elementChangeOps";
 
 import { register } from "./register";
 
@@ -35,6 +36,9 @@ export const actionDuplicateSelection = register({
   label: "labels.duplicateSelection",
   icon: DuplicateIcon,
   trackEvent: { category: "element" },
+  // the copies are `create`s; this is the points duplicated in the line
+  // editor, and the stacking order around the copies
+  versionLog: elementChangeOps("movement", "reorder"),
   perform: (elements, appState, formData, app) => {
     if (appState.selectedElementsAreBeingDragged) {
       return false;

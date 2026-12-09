@@ -332,6 +332,15 @@ import { History } from "../history";
 import { type UndoneChange, VersionLog } from "../versionLog/VersionLog";
 import { alignmentLinkKey } from "../versionLog/applyOps";
 import { findBrokenAlignments } from "../versionLog/brokenAlignments";
+import {
+  changedSince,
+  elementChangeOps,
+  gestureResidueOps,
+  recordElementChanges,
+} from "../versionLog/elementChangeOps";
+import { arrowOp, buildMovementOps } from "../versionLog/movementOps";
+
+import type { ElementChangeRecorder } from "../versionLog/elementChangeOps";
 import { replayActiveOps } from "../versionLog/replay";
 import { pickStandInEdges } from "../versionLog/placement";
 import { applyRemapsToOp } from "../versionLog/remap";
@@ -814,11 +823,6 @@ class App extends React.Component<AppProps, AppState> {
    * re-render of its own
    */
   activeResizeHandle: TransformHandleDirection | null = null;
-  /**
-   * Whether the next store commit is that of a resize handle being let go,
-   * for the version log, which reads it as the commit reaches it.
-   */
-  private isCommittingResize = false;
   lastPointerUpEvent: React.PointerEvent<HTMLElement> | PointerEvent | null =
     null;
   // TODO this is a hack and we should ideally unify touch and pointer events
@@ -2247,9 +2251,21 @@ class App extends React.Component<AppProps, AppState> {
     _cache: new Map(),
   };
 
+  /** The frame being renamed, as it was before its first keystroke. */
+  private renamedFrameOrigin: ExcalidrawElement | null = null;
+
   private resetEditingFrame = (frame: ExcalidrawFrameLikeElement | null) => {
     if (frame) {
       this.scene.mutateElement(frame, { name: frame.name?.trim() || null });
+    }
+    // the name, as `raw`; it reaches the store with the next change that
+    // commits
+    if (this.renamedFrameOrigin) {
+      this.recordChangesSince(
+        new Map([[this.renamedFrameOrigin.id, this.renamedFrameOrigin]]),
+        elementChangeOps(),
+      );
+      this.renamedFrameOrigin = null;
     }
     this.setState({ editingFrame: null });
   };
@@ -2329,6 +2345,7 @@ class App extends React.Component<AppProps, AppState> {
             autoFocus
             value={frameNameInEdit}
             onChange={(e) => {
+              this.renamedFrameOrigin ??= { ...f };
               this.scene.mutateElement(f, {
                 name: e.target.value,
               });
@@ -3328,6 +3345,126 @@ class App extends React.Component<AppProps, AppState> {
 
   public scheduleCapture = () => this.store.scheduleCapture();
 
+  /**
+   * Record a drag, resize or rotation for the version log, from the elements
+   * it moved itself and every element as it found them (`before`, copies);
+   * the ops are built once it commits, with a `raw` op for whatever else it
+   * wrote (`gestureResidueOps`). One that left its drivers where they were
+   * makes no increment, so isn't recorded: the next increment would take its
+   * ops.
+   */
+  public recordMovement(
+    drivers: ReadonlySet<string> | null,
+    before: ReadonlyMap<string, ExcalidrawElement>,
+  ) {
+    const elementsMap = this.scene.getNonDeletedElementsMap();
+    const moved = (id: string) => {
+      const was = before.get(id);
+      const now = elementsMap.get(id);
+      return !!was && !!now && arrowOp(was, now) !== null;
+    };
+    if (!drivers || ![...drivers].some(moved)) {
+      return;
+    }
+    const selectedGroupIds = this.state.selectedGroupIds;
+    this.versionLog.recorder.recordDeferred((committed) => {
+      const movement = buildMovementOps({
+        drivers,
+        before: (id) => before.get(id),
+        after: committed,
+        all: before.values(),
+        selectedGroupIds,
+        followsAlignments: true,
+      });
+      return {
+        ...movement,
+        ops: [
+          ...movement.ops,
+          ...gestureResidueOps(changedSince(before, committed)),
+        ],
+      };
+    });
+  }
+
+  private recordGesture(
+    drivers: ReadonlySet<string> | null,
+    pointerDownState: PointerDownState,
+  ) {
+    this.recordMovement(drivers, pointerDownState.originalElements);
+  }
+
+  /** Copies of every element, to record a change that writes in place
+   * against (`recordChangesSince`). */
+  public copyElements(): Map<string, ExcalidrawElement> {
+    return new Map(
+      this.scene.getElementsIncludingDeleted().map((el) => [el.id, { ...el }]),
+    );
+  }
+
+  /** Record whatever changed in the scene since `before` was taken, as the
+   * kinds of change `build` records. */
+  public recordChangesSince(
+    before: ReadonlyMap<string, ExcalidrawElement>,
+    build: ElementChangeRecorder,
+  ) {
+    recordElementChanges(
+      this.versionLog.recorder,
+      before,
+      this.scene.getElementsIncludingDeleted(),
+      build,
+    );
+  }
+
+  /** What arrow-key nudges since the last commit moved, as it was before
+   * the first of them (`recordNudge`). */
+  private nudgeOrigins = new Map<string, ExcalidrawElement>();
+  private nudgedIds = new Set<string>();
+
+  /**
+   * Note `elements` as about to be nudged, with whatever moves with them.
+   * Nudges aren't committed as they happen, so a run of them reaches the log
+   * as one change: recorded once, on its first press, and built from where
+   * everything was before it once it commits.
+   */
+  private recordNudge(elements: readonly ExcalidrawElement[]) {
+    if (!this.versionLog.recorder.isPending("nudge")) {
+      this.nudgeOrigins = new Map();
+      this.nudgedIds = new Set();
+      const origins = this.nudgeOrigins;
+      const drivers = this.nudgedIds;
+      this.versionLog.recorder.recordDeferred((committed) => {
+        const movement = buildMovementOps({
+          drivers,
+          before: (id) => origins.get(id) ?? committed(id),
+          after: committed,
+          all: this.scene.getNonDeletedElements(),
+          selectedGroupIds: this.state.selectedGroupIds,
+          // nudging doesn't move hard-aligned partners
+          followsAlignments: false,
+        });
+        return {
+          ...movement,
+          ops: [
+            ...movement.ops,
+            ...gestureResidueOps(changedSince(origins, committed)),
+          ],
+        };
+      }, "nudge");
+    }
+    const elementsMap = this.scene.getNonDeletedElementsMap();
+    // copies: nudging mutates elements in place
+    const remember = (el: ExcalidrawElement | undefined) => {
+      if (el && !this.nudgeOrigins.has(el.id)) {
+        this.nudgeOrigins.set(el.id, { ...el });
+      }
+    };
+    for (const el of elements) {
+      this.nudgedIds.add(el.id);
+      remember(el);
+      el.boundElements?.forEach((bound) => remember(elementsMap.get(bound.id)));
+    }
+  }
+
   // Lifecycle
 
   private onBlur = withBatchedUpdates(() => {
@@ -3964,20 +4101,11 @@ class App extends React.Component<AppProps, AppState> {
     });
 
     // [version-log] real audit-log subscriber. See packages/excalidraw/versionLog.
-    // Scene context is used at ingest time for semantic classification
-    // (e.g. group-move detection needs to know full group membership).
+    // Each increment takes what the change's hooks recorded on
+    // `versionLog.recorder`.
     this.versionLog.subscribe(this.store.onDurableIncrementEmitter, {
-      getElement: (id) => this.scene.getNonDeletedElementsMap().get(id),
+      getElement: (id) => this.scene.getElementsMapIncludingDeleted().get(id),
       getAllElements: () => this.scene.getNonDeletedElements(),
-      // Read at ingest (pointer-up) time, so it reflects what the user
-      // directly manipulated — hard-alignment followers aren't selected.
-      getSelectedElementIds: () =>
-        new Set(
-          Object.keys(this.state.selectedElementIds).filter(
-            (id) => this.state.selectedElementIds[id],
-          ),
-        ),
-      isResizeGesture: () => this.isCommittingResize,
     });
 
     // per. optimmisation, only subscribe if there is the `onIncrement` prop registered, to avoid unnecessary computation
@@ -4630,7 +4758,6 @@ class App extends React.Component<AppProps, AppState> {
     }
 
     this.store.commit(elementsMap, this.state);
-    this.isCommittingResize = false;
 
     // Do not notify consumers if we're still loading the scene. Among other
     // potential issues, this fixes a case where the tab isn't focused during
@@ -6200,6 +6327,7 @@ class App extends React.Component<AppProps, AppState> {
           offsetY = step;
         }
 
+        this.recordNudge(movedElements);
         movedElements.forEach((element) => {
           if (frameArrowIds.has(element.id)) {
             // moved with their frame once the rest has (below)
@@ -7035,11 +7163,16 @@ class App extends React.Component<AppProps, AppState> {
           pointIndex < selectedLinearElement.points.length - 1
         ) {
           this.store.scheduleCapture();
+          const before = this.copyElements();
           LinearElementEditor.deletePoints(
             // the selection holds only live elements
             selectedLinearElement as NonDeleted<ExcalidrawLinearElement>,
             this,
             [pointIndex],
+          );
+          this.recordChangesSince(
+            before,
+            elementChangeOps("movement", "binding"),
           );
           this.setState({
             selectedLinearElement: {
@@ -7072,10 +7205,15 @@ class App extends React.Component<AppProps, AppState> {
 
         if (midPoint && midPoint > -1) {
           this.store.scheduleCapture();
+          const before = this.copyElements();
           LinearElementEditor.deleteFixedSegment(
             selectedElements[0],
             this.scene,
             midPoint,
+          );
+          this.recordChangesSince(
+            before,
+            elementChangeOps("movement", "binding"),
           );
 
           const nextCoords = LinearElementEditor.getSegmentMidpointHitCoords(
@@ -9159,6 +9297,7 @@ class App extends React.Component<AppProps, AppState> {
         origin: { ...origin },
         lastOffset: { x: 0, y: 0 },
         blockDragging: false,
+        movedElementIds: null,
       },
       eventListeners: {
         onMove: null,
@@ -9400,10 +9539,30 @@ class App extends React.Component<AppProps, AppState> {
     if (updated.size === 0) {
       return;
     }
-    this.updateScene({
-      elements: this.scene
+    this.commitElementChanges(
+      this.scene
         .getElementsIncludingDeleted()
         .map((el) => updated.get(el.id) ?? el),
+      elementChangeOps("alignment"),
+    );
+  }
+
+  /**
+   * Commit `elements` as one undo step, recording them for the version log
+   * as a change of the kinds `build` records.
+   */
+  private commitElementChanges(
+    elements: readonly ExcalidrawElement[],
+    build: ElementChangeRecorder,
+  ) {
+    recordElementChanges(
+      this.versionLog.recorder,
+      new Map(this.scene.getElementsMapIncludingDeleted()),
+      elements,
+      build,
+    );
+    this.updateScene({
+      elements,
       captureUpdate: CaptureUpdateAction.IMMEDIATELY,
     });
   }
@@ -9426,12 +9585,12 @@ class App extends React.Component<AppProps, AppState> {
     if (updated.size === 0) {
       return;
     }
-    this.updateScene({
-      elements: this.scene
+    this.commitElementChanges(
+      this.scene
         .getElementsIncludingDeleted()
         .map((el) => updated.get(el.id) ?? el),
-      captureUpdate: CaptureUpdateAction.IMMEDIATELY,
-    });
+      elementChangeOps("alignment"),
+    );
   }
 
   /**
@@ -9502,12 +9661,12 @@ class App extends React.Component<AppProps, AppState> {
     if (updated.size === 0) {
       return;
     }
-    this.updateScene({
-      elements: this.scene
+    this.commitElementChanges(
+      this.scene
         .getElementsIncludingDeleted()
         .map((el) => updated.get(el.id) ?? el),
-      captureUpdate: CaptureUpdateAction.IMMEDIATELY,
-    });
+      elementChangeOps("alignment"),
+    );
   }
 
   /** The badge of one of the selection's dangling alignments under
@@ -9588,10 +9747,7 @@ class App extends React.Component<AppProps, AppState> {
         ? newElementWith(el, { gapAlignments })
         : el;
     });
-    this.updateScene({
-      elements: updated,
-      captureUpdate: CaptureUpdateAction.IMMEDIATELY,
-    });
+    this.commitElementChanges(updated, elementChangeOps("alignment"));
   }
 
   /**
@@ -9679,16 +9835,16 @@ class App extends React.Component<AppProps, AppState> {
     if (!el) {
       return;
     }
-    this.updateScene({
-      elements: this.scene
+    this.commitElementChanges(
+      this.scene
         .getElementsIncludingDeleted()
         .map((e) =>
           e.id === elementId
             ? newElementWith(e, { alignmentLocked: !e.alignmentLocked })
             : e,
         ),
-      captureUpdate: CaptureUpdateAction.IMMEDIATELY,
-    });
+      elementChangeOps("anchor"),
+    );
   }
 
   private handleFreeDrawElementOnPointerDown = (
@@ -10924,7 +11080,6 @@ class App extends React.Component<AppProps, AppState> {
       } = this.state;
 
       this.activeResizeHandle = null;
-      this.isCommittingResize = pointerDownState.resize.isResizing;
       this.setState((prevState) => ({
         isResizing: false,
         isRotating: false,
@@ -11048,6 +11203,12 @@ class App extends React.Component<AppProps, AppState> {
         }
       }
 
+      // A point, a segment, a binding's focus point or the label dragged:
+      // whatever the drag and its finalizing below changed is the edit.
+      const editedLinearElement =
+        !!this.state.selectedLinearElement?.isDragging ||
+        !!this.state.selectedLinearElement?.draggedFocusPointBinding;
+
       // Handle end of dragging a point of a linear element, might close a loop
       // and sets binding element
       if (
@@ -11150,6 +11311,13 @@ class App extends React.Component<AppProps, AppState> {
             },
           });
         }
+      }
+
+      if (editedLinearElement) {
+        this.recordChangesSince(
+          pointerDownState.originalElements,
+          elementChangeOps("movement", "binding"),
+        );
       }
 
       this.missingPointerEventCleanupEmitter.clear();
@@ -11498,6 +11666,10 @@ class App extends React.Component<AppProps, AppState> {
           }
         } else {
           this.selectionTool.handleSelectionDragOnPointerUp(childEvent);
+          this.recordGesture(
+            pointerDownState.drag.movedElementIds,
+            pointerDownState,
+          );
         }
       }
 
@@ -11541,6 +11713,22 @@ class App extends React.Component<AppProps, AppState> {
         }
 
         this.scene.replaceAllElements(nextElements);
+
+        // the handles resize or rotate the selection, except in the crop
+        // editor, where they crop the image
+        if (this.state.croppingElementId) {
+          this.recordChangesSince(
+            pointerDownState.originalElements,
+            elementChangeOps(),
+          );
+        } else {
+          this.recordGesture(
+            new Set(
+              this.scene.getSelectedElements(this.state).map((el) => el.id),
+            ),
+            pointerDownState,
+          );
+        }
       }
 
       // Code below handles selection when element(s) weren't
@@ -11764,6 +11952,8 @@ class App extends React.Component<AppProps, AppState> {
 
   private eraseElements = () => {
     let didChange = false;
+    // the bindings below are released in place
+    const before = this.copyElements();
 
     // Binding is double accounted on both elements and if one of them is
     // deleted, the binding should be removed
@@ -11842,7 +12032,14 @@ class App extends React.Component<AppProps, AppState> {
 
     if (didChange) {
       this.store.scheduleCapture();
-      this.scene.replaceAllElements(releaseAlignmentsToDeleted(elements));
+      const released = releaseAlignmentsToDeleted(elements);
+      recordElementChanges(
+        this.versionLog.recorder,
+        before,
+        released,
+        elementChangeOps("alignment", "binding"),
+      );
+      this.scene.replaceAllElements(released);
     }
   };
 

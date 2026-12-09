@@ -16,6 +16,7 @@ import { CaptureUpdateAction } from "@excalidraw/element";
 import type { ExcalidrawElement } from "@excalidraw/element/types";
 
 import { getSelectedElements } from "../scene";
+import { elementChangeOps } from "../versionLog/elementChangeOps";
 
 import { register } from "./register";
 
@@ -24,6 +25,9 @@ export const actionTextAutoResize = register({
   label: "labels.autoResize",
   icon: null,
   trackEvent: { category: "element" },
+  // unwrapping, which has no op of its own: the text's layout as `raw`, and
+  // the arrows bound to it
+  versionLog: elementChangeOps(),
   predicate: (elements, appState, _: unknown) => {
     const selectedElements = getSelectedElements(elements, appState);
     return (
