@@ -113,6 +113,7 @@ import {
   getActiveConflict,
   getCandidateElements,
   getPickingConflict,
+  getSessionSubjects,
 } from "../versionLog/conflictPicking";
 import { describeDroppedAlignment } from "../versionLog/placement";
 import {
@@ -2844,6 +2845,27 @@ const _renderInteractiveScene = ({
     resolution && !resolution.showingBefore && getActiveConflict(resolution);
   // and only Reassign offers candidates
   const picking = resolution && getPickingConflict(resolution);
+  if (resolution?.showingBefore) {
+    // the alignments of what the session is about, as they were
+    renderHeldAlignments(
+      context,
+      appState,
+      allElementsMap,
+      [],
+      [],
+      getSessionSubjects(resolution, allElementsMap.values()),
+    );
+    // and the anvil of each element an anchor op toggled, as it stood
+    for (const op of resolution.inverse?.moment.operations ?? []) {
+      const element =
+        op.kind === "alignment-anchor" ? allElementsMap.get(op.elementId) : null;
+      if (element) {
+        renderElementAlignmentLocks(context, appState, allElementsMap, [
+          element,
+        ]);
+      }
+    }
+  }
   if (resolution && activeConflict) {
     const candidates = getCandidateElements(
       activeConflict,

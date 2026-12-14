@@ -31,7 +31,8 @@ import type {
   ConflictMode,
   ResolutionSession,
 } from "../versionLog/conflictPicking";
-import type { PendingConflict } from "../versionLog/types";
+import { summarizeAlignmentOp } from "../versionLog/types";
+import type { LogMoment, PendingConflict } from "../versionLog/types";
 
 import "./VersionLogConflicts.scss";
 
@@ -59,6 +60,31 @@ const MODES: readonly { mode: ConflictMode; label: string; title: string }[] =
       title: "Pick an element on the canvas to take those moments",
     },
   ];
+
+/** The switch for a skipped Moment that can be taken back on top instead
+ * (`versionLog/inverse.ts`). */
+const INVERSE_MODES: readonly {
+  mode: "before" | "replay" | "keep";
+  label: string;
+  title: string;
+}[] = [
+  {
+    mode: "before",
+    label: "Show before",
+    title: "The canvas as it was before this change; Apply keeps it",
+  },
+  {
+    mode: "replay",
+    label: "Replay without it",
+    title: "Replay the later moments as though this change never happened",
+  },
+  {
+    mode: "keep",
+    label: "Keep positions",
+    title:
+      "Leave everything where the later moments put it, and take this change back on top",
+  },
+];
 
 export const VersionLogConflicts: React.FC = () => {
   const app = useApp();
@@ -116,6 +142,11 @@ export const VersionLogConflicts: React.FC = () => {
             {helpText(referentName(conflict), canLeaveDangling(conflict))}
           </div>
         )}
+        {session.inverse && (
+          <div className="VersionLogConflicts__help">
+            {inverseHelpText(describeUndone(session.inverse.moment, nameOf))}
+          </div>
+        )}
         {warnings.map((warning) => (
           <div key={warning} className="VersionLogConflicts__warning">
             {warning}
@@ -138,6 +169,35 @@ export const VersionLogConflicts: React.FC = () => {
                   // open even with no candidates: hovering an element in
                   // Reassign is what says why it can't stand in
                   onClick={() => app.setVersionLogConflictMode(mode)}
+                  title={title}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+        )}
+        {session.inverse && (
+          <div className="VersionLogConflicts__buttons">
+            {INVERSE_MODES.map(({ mode, label, title }) => {
+              const chosen = session.showingBefore
+                ? "before"
+                : session.inverse!.keep
+                ? "keep"
+                : "replay";
+              return (
+                <button
+                  key={mode}
+                  type="button"
+                  className={clsx("VersionLogConflicts__button", {
+                    "VersionLogConflicts__button--chosen": chosen === mode,
+                  })}
+                  aria-pressed={chosen === mode}
+                  onClick={() =>
+                    mode === "before"
+                      ? app.setVersionLogConflictMode("before")
+                      : app.setVersionLogInverse(mode === "keep")
+                  }
                   title={title}
                 >
                   {label}
@@ -197,6 +257,38 @@ const helpText = (missing: string, aligned: boolean): string =>
   `${missing} is missing. Moments that depend on ${missing} could not be applied.\nYou can choose to skip them${
     aligned ? `, leave their alignments to ${missing} dangling,` : ""
   } or re-assign those moments to another element.`;
+
+/** What skipping it changes and what can be done about it, for a Moment
+ * that can be taken back on top instead. */
+const inverseHelpText = (undone: string): string =>
+  `Later moments depend on ${undone}, so without it they leave elements somewhere else.\nYou can replay them without it, or keep everything where it is and take it back on top.`;
+
+/**
+ * What the Moment `inverse` takes back did, named from its own ops: each
+ * inverse holds the opposite of the op it takes back.
+ */
+const describeUndone = (
+  inverse: LogMoment,
+  nameOf: (id: string) => string,
+): string => {
+  const [op] = inverse.operations;
+  if (op?.kind === "alignment-anchor") {
+    return op.anchored
+      ? `releasing the anchor on ${nameOf(op.elementId)}`
+      : `anchoring ${nameOf(op.elementId)}`;
+  }
+  const summary = op && summarizeAlignmentOp(op);
+  if (!op || op.kind !== "alignment" || !summary) {
+    return "this change";
+  }
+  const what =
+    summary.kind === "gap"
+      ? `the equal spacing of ${summary.ids.map(nameOf).join(", ")}`
+      : `the ${summary.kind === "centering" ? "centering" : "alignment"} of ${nameOf(
+          summary.a,
+        )} and ${nameOf(summary.b)}`;
+  return op.action === "unlock" ? what : `releasing ${what}`;
+};
 
 /** What the replay under these decisions couldn't keep, one line each. An
  * alignment dropped the same way by several ops is said once. */

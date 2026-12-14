@@ -354,6 +354,9 @@ export const VersionLogPanel: React.FC = () => {
                   : moment.id === cursorId
               }
               isInactive={inactiveIds.has(moment.id)}
+              isTakenBack={moments.some(
+                (m) => m.undoes === moment.id && !inactiveIds.has(m.id),
+              )}
               now={now}
               hardDeps={depHighlight?.hard}
               softDeps={depHighlight?.soft}

@@ -357,7 +357,8 @@ import type {
   ResolutionSession,
 } from "../versionLog/conflictPicking";
 import type { DroppedAlignment } from "../versionLog/placement";
-import type { Remap } from "../versionLog/types";
+import type { LogMoment, Remap } from "../versionLog/types";
+import { inverseMatters, inverseMoment } from "../versionLog/inverse";
 import { defaultLang, getLanguage, languages, setLanguage, t } from "../i18n";
 
 import {
@@ -5339,15 +5340,21 @@ class App extends React.Component<AppProps, AppState> {
   };
 
   /**
-   * Run a replay after a toggle. If it leaves ops without a referent,
-   * open a conflict-resolution session instead of committing it as is.
+   * Run a replay after a toggle. If it leaves ops without a referent, or
+   * skips a Moment that taken back on top instead would leave later
+   * Moments' elements somewhere else, open a conflict-resolution session
+   * instead of committing it as is.
    */
   private runReplayAfterToggle = (pendingMomentId: string): void => {
     const replay = replayActiveOps(this.versionLog);
     if (replay == null) {
       return;
     }
-    if (replay.conflicts.length > 0) {
+    const inverse =
+      replay.conflicts.length === 0
+        ? this.getVersionLogInverse(pendingMomentId, replay)
+        : null;
+    if (replay.conflicts.length > 0 || inverse) {
       // the scene still holds every missing referent as it was — the
       // session draws them from here
       this.versionLogResolutionBefore = new Map(
@@ -5355,6 +5362,7 @@ class App extends React.Component<AppProps, AppState> {
       );
       this.refreshVersionLogResolution({
         pendingMomentId,
+        inverse: inverse && { moment: inverse, keep: false },
         decisions: {},
         reassigning: {},
         dangling: {},
@@ -5365,6 +5373,32 @@ class App extends React.Component<AppProps, AppState> {
       return;
     }
     this.commitReplay(replay);
+  };
+
+  /**
+   * The Moment that would take a just-skipped one back on top of the log
+   * (`inverse.ts`), if it has one and it would leave something drawn
+   * differently from `skipped`, the replay with the skip.
+   */
+  private getVersionLogInverse = (
+    momentId: string,
+    skipped: NonNullable<ReturnType<typeof replayActiveOps>>,
+  ): LogMoment | null => {
+    const moment = this.versionLog.getMoments().find((m) => m.id === momentId);
+    if (!moment || !this.versionLog.getInactiveMomentIds().has(momentId)) {
+      return null;
+    }
+    const inverse = inverseMoment(moment);
+    if (!inverse) {
+      return null;
+    }
+    const kept = replayActiveOps(this.versionLog, new Map(), {
+      momentId,
+      moment: inverse,
+    });
+    return kept && inverseMatters(skipped.snapshot, kept.snapshot)
+      ? inverse
+      : null;
   };
 
   /**
@@ -5385,6 +5419,7 @@ class App extends React.Component<AppProps, AppState> {
    */
   private refreshVersionLogResolution = (session: {
     pendingMomentId: string;
+    inverse: ResolutionSession["inverse"];
     decisions: Readonly<Record<string, string | null>>;
     reassigning: Readonly<Record<string, true>>;
     dangling: Readonly<Record<string, true>>;
@@ -5402,6 +5437,9 @@ class App extends React.Component<AppProps, AppState> {
       replay = replayActiveOps(
         this.versionLog,
         toRemaps(decisions, kinds, session.dangling, session.standInEdges),
+        session.inverse?.keep
+          ? { momentId: session.pendingMomentId, moment: session.inverse.moment }
+          : null,
       );
       if (replay == null) {
         return;
@@ -5735,7 +5773,27 @@ class App extends React.Component<AppProps, AppState> {
         session.standInEdges,
       ),
     );
+    if (session.inverse?.keep) {
+      // taken back on top rather than skipped
+      this.versionLog.toggleMomentActive(session.pendingMomentId);
+      this.versionLog.appendMoment(session.inverse.moment);
+    }
     this.endVersionLogResolution(session.viewModeBefore);
+  };
+
+  /**
+   * Set the bar's switch for a skipped Moment that can be taken back on
+   * top: Keep positions (`keep`) or Replay without it.
+   */
+  public setVersionLogInverse = (keep: boolean): void => {
+    const session = this.state.versionLogResolution;
+    if (session?.inverse == null) {
+      return;
+    }
+    this.refreshVersionLogResolution({
+      ...session,
+      inverse: { ...session.inverse, keep },
+    });
   };
 
   /**
@@ -5746,12 +5804,12 @@ class App extends React.Component<AppProps, AppState> {
    */
   public setVersionLogConflictMode = (mode: ConflictMode): void => {
     const session = this.state.versionLogResolution;
-    const referentId = session?.activeReferentId;
-    if (session == null || referentId == null) {
+    if (session && mode === "before") {
+      this.showVersionLogStateBefore(session);
       return;
     }
-    if (mode === "before") {
-      this.showVersionLogStateBefore(session);
+    const referentId = session?.activeReferentId;
+    if (session == null || referentId == null) {
       return;
     }
     const reassigning = { ...session.reassigning };

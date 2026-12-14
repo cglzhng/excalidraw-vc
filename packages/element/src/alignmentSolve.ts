@@ -1266,10 +1266,17 @@ export const alignmentAnchorsInPlay = (
   axis: Axis,
   elementsMap: ElementsMap,
 ): Set<string> => {
-  const inPlay = new Set<string>();
   const outcome = solve(driver, axis, elementsMap);
-  if (outcome.kind !== "solved") {
-    // A refusal is blamed by `solveAlignmentResponse`, on its own terms.
+  // A refusal is blamed by `solveAlignmentResponse`, on its own terms.
+  return outcome.kind === "solved"
+    ? anchorsInPlayOf(outcome.response)
+    : new Set();
+};
+
+/** `alignmentAnchorsInPlay`, read off a response already solved. */
+export const anchorsInPlayOf = (response: AlignmentResponse): Set<string> => {
+  const inPlay = new Set<string>();
+  if (!response.feasible) {
     return inPlay;
   }
 
@@ -1285,7 +1292,7 @@ export const alignmentAnchorsInPlay = (
   // than imposed: a row that *is* in the system cannot be substituted for,
   // but a candidate one can.
   const substitutable = new Set<string>();
-  for (const { ref, impliedBy } of outcome.response.implied) {
+  for (const { ref, impliedBy } of response.implied) {
     if (ref.kind !== "feel") {
       continue;
     }
@@ -1296,7 +1303,7 @@ export const alignmentAnchorsInPlay = (
     }
   }
 
-  for (const ref of outcome.response.activeConstraints) {
+  for (const ref of response.activeConstraints) {
     if (ref.kind === "anchor" && !substitutable.has(ref.elementId)) {
       inPlay.add(ref.elementId);
     }

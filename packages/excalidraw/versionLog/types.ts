@@ -183,6 +183,8 @@ export type LogOperation =
        * or backward. See `versionLog/consequences.ts`.
        */
       consequentOps?: ConsequentOp[];
+      /** what an anchor kept from following, for the panel */
+      heldElements?: HeldElement[];
     }
   | {
       kind: "move-group";
@@ -203,6 +205,7 @@ export type LogOperation =
       dy: number;
       transform: TransformMatrix;
       consequentOps?: ConsequentOp[];
+      heldElements?: HeldElement[];
     }
   | {
       kind: "resize";
@@ -233,6 +236,7 @@ export type LogOperation =
        */
       textLayout?: TextLayoutChange;
       consequentOps?: ConsequentOp[];
+      heldElements?: HeldElement[];
     }
   | {
       kind: "resize-group";
@@ -245,6 +249,7 @@ export type LogOperation =
       /** The text members' layouts, by element id, as `resize` has its own. */
       textLayouts?: Record<string, TextLayoutChange>;
       consequentOps?: ConsequentOp[];
+      heldElements?: HeldElement[];
     }
   | {
       kind: "rotate";
@@ -478,8 +483,8 @@ export type LogOperation =
  * Why a consequent op happened — which relationship carried the change
  * from the op that caused it to the element that followed.
  *
- * Recorded at classification time, where the graph that found the
- * consequence still knows which kind of edge it travelled along; by the
+ * Recorded with the gesture, where the walk that found the consequence
+ * still knows which kind of edge it travelled along; by the
  * time the panel has the op, the elements' links may have changed or
  * gone. The axis rides along so the panel can show the alignment the
  * user would recognise rather than a generic one.
@@ -500,6 +505,24 @@ export type ConsequentOp = LogOperation & {
   consequenceReason?: ConsequenceReason;
   via?: string;
 };
+
+/**
+ * An element a gesture's alignments pulled on but an anchor kept where it
+ * was: the anchor itself, or a partner holding against it. Not an op:
+ * nothing changed, so nothing replays, and replay's own solve holds them
+ * again.
+ */
+export interface HeldElement {
+  elementId: string;
+  elementType?: string;
+  /** the axes it was held on */
+  axes: ("x" | "y")[];
+  /** the anchor that held it, which is `elementId` for the anchor itself */
+  anchorId: string;
+  /** what it held against: for the anchor, what pulled on it; for a
+   * partner, the anchor or a partner held between them */
+  via: string;
+}
 
 const MOVEMENT_KINDS: ReadonlySet<LogOperation["kind"]> = new Set([
   "move",
@@ -706,6 +729,12 @@ export interface LogMoment {
    * it, under the same id. Undo steps back to it (`VersionLog.undo`).
    */
   previous?: LogMoment;
+  /**
+   * The Moment this one takes back on top of the log (`inverse.ts`): made
+   * by a conflict resolution's Keep positions rather than recorded from a
+   * change.
+   */
+  undoes?: string;
   /**
    * The store delta of the increment this moment was recorded for — the
    * latest, for one that several were combined into. Unused but retained

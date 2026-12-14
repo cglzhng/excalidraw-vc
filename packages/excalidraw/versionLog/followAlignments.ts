@@ -25,6 +25,7 @@
 
 import {
   alignmentDriverFromEdgeDeltas,
+  anchorsInPlayOf,
   applyAlignmentResponse,
   getElementBounds,
   getGroupMembers,
@@ -133,6 +134,103 @@ const hasLinksOn = (el: ExcalidrawElement | undefined, axis: Axis) =>
   !!el &&
   (!!el.alignments?.some((link) => link.axis === axis) ||
     !!el.gapAlignments?.some((link) => link.axis === axis));
+
+/** What an anchor kept from following a gesture, by element. */
+export type HeldByAnchor = {
+  axes: Axis[];
+  anchorId: string;
+  /** the anchor, or a partner held between it and this one; absent for
+   * the anchor itself */
+  via?: string;
+};
+
+/**
+ * The elements an anchor kept from following a gesture: the anchors the
+ * solve was pressed against (`anchorsInPlayOf`), and the partners that stood
+ * still holding against them — joined to one by constraints the solve was
+ * pressed against too, through elements that stood still. A partner whose
+ * link to the anchor carries no load, because nothing pulls on it, isn't
+ * one, though it would have followed the anchor had the anchor been free.
+ *
+ * Measured from `before`, the scene as the gesture found it, with the
+ * drivers' edge displacements into `after` as the gesture. A partner two
+ * anchors hold is held by the first.
+ */
+export const heldByAnchors = (
+  drivers: ReadonlySet<string>,
+  before: ElementsMap,
+  after: ElementsMap,
+): Map<string, HeldByAnchor> => {
+  const held = new Map<string, HeldByAnchor>();
+  for (const axis of ["x", "y"] as const) {
+    const seeds = new Map<string, EdgeDelta>();
+    for (const id of drivers) {
+      const was = before.get(id);
+      const now = after.get(id);
+      if (was && now && !now.isDeleted) {
+        seeds.set(id, edgeDelta(was, before, now, after, axis));
+      }
+    }
+    if (
+      [...seeds.values()].every(isZero) ||
+      ![...seeds.keys()].some((id) => hasLinksOn(before.get(id), axis))
+    ) {
+      continue;
+    }
+    const driver = alignmentDriverFromEdgeDeltas(seeds);
+    const stoodStill = (id: string) => {
+      const was = before.get(id);
+      const now = after.get(id);
+      return !!was && !!now && isZero(edgeDelta(was, before, now, after, axis));
+    };
+
+    const response = solveAlignmentResponse(driver, axis, before);
+    // what each load-bearing link or chain row joins
+    const joined = new Map<string, string[]>();
+    const join = (ids: readonly string[]) => {
+      for (const id of ids) {
+        joined.set(id, [
+          ...(joined.get(id) ?? []),
+          ...ids.filter((other) => other !== id),
+        ]);
+      }
+    };
+    for (const ref of response.activeConstraints) {
+      if (ref.kind === "link" && ref.axis === axis) {
+        join([ref.selfId, ref.elementId]);
+      } else if (ref.kind === "chain" && ref.axis === axis) {
+        join(ref.ids.slice(ref.at, ref.at + 3));
+      }
+    }
+
+    const anchors = [...anchorsInPlayOf(response)]
+      .filter((id) => !drivers.has(id))
+      .sort();
+    for (const anchorId of anchors) {
+      // each partner by the row that holds it, walking out from the anchor
+      const via = new Map<string, string | undefined>([[anchorId, undefined]]);
+      const queue = [anchorId];
+      while (queue.length > 0) {
+        const id = queue.shift()!;
+        for (const other of joined.get(id) ?? []) {
+          if (!via.has(other) && !drivers.has(other) && stoodStill(other)) {
+            via.set(other, id);
+            queue.push(other);
+          }
+        }
+      }
+      for (const [id, from] of via) {
+        const existing = held.get(id);
+        if (!existing) {
+          held.set(id, { axes: [axis], anchorId, via: from });
+        } else if (!existing.axes.includes(axis)) {
+          existing.axes.push(axis);
+        }
+      }
+    }
+  }
+  return held;
+};
 
 /**
  * Move whatever is hard-aligned to `drivers` — the elements a Moment's ops

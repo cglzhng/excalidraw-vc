@@ -108,6 +108,15 @@ middle of the history while keeping later changes, rather than undoing
 strictly newest-first. Implemented by replay over the active subset of
 operations.
 
+### Script undo / inverse undo
+Two ways to take back a change from the middle of history. *Script undo*
+replays the log without it — what Skip does — so later Moments re-run as
+though it never happened. *Inverse undo* leaves history alone and appends a
+Moment doing the opposite (`inverse.ts`; `LogMoment.undoes`), so later
+Moments keep what they did and only then is the change taken back. A
+conflict resolution offers the inverse as **Keep positions** where the two
+disagree; so far only for alignment and anchor ops.
+
 ### Branch / branch-discard
 Branching is the (future) ability to fork history. Today only
 *branch-discard* exists: if a new edit arrives while the cursor is not
@@ -258,6 +267,12 @@ The elements a Moment's gesture reached through hard alignments and groups,
 moved or not (`LogMoment.coupled`). When one of them is missing at replay,
 the Moment's followers take their recorded moves rather than being derived
 without it.
+
+### Held element
+An element a gesture's alignments pulled on but an anchor kept where it
+was — the anchor itself, or a partner holding against it, joined to it by
+constraints carrying load (`HeldElement`, on the driver's op as
+`heldElements`). Shown in the card's body with an anvil; nothing replays it.
 
 ### Group / ungroup, group node
 `group` and `ungroup` operations record the affected group as a

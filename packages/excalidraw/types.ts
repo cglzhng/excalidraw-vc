@@ -474,7 +474,8 @@ export interface AppState {
   } | null;
   /**
    * A conflict-resolution session, open while a toggle has left later
-   * ops without a referent. The canvas shows the replay under the
+   * ops without a referent, or has skipped a Moment that could instead be
+   * taken back on top (`inverse`). The canvas shows the replay under the
    * session's decisions as they stand; nothing reaches the log until
    * Apply, which writes `decisions` as remaps. Cancel reverts the toggle.
    *
@@ -511,10 +512,19 @@ export interface AppState {
    *    dropped. Reported only; nothing repairs them.
    *  - `viewModeBefore`: the session holds view mode on so nothing can be
    *    edited; this is what to put back when it ends.
+   *  - `inverse`: set when the skipped Moment can instead be taken back on
+   *    top (`versionLog/inverse.ts`) and that would leave later Moments'
+   *    elements somewhere else: the Moment that would do it, and whether
+   *    the user chose it (Keep positions) over the skip (Replay without
+   *    it). Apply then restores the skipped Moment and appends this one.
    */
   versionLogResolution: {
     pendingMomentId: string;
     conflicts: import("./versionLog/types").PendingConflict[];
+    inverse: {
+      moment: import("./versionLog/types").LogMoment;
+      keep: boolean;
+    } | null;
     decisions: Readonly<Record<string, string | null>>;
     reassigning: Readonly<Record<string, true>>;
     dangling: Readonly<Record<string, true>>;
@@ -1496,6 +1506,7 @@ export type AppClassProperties = {
   applyVersionLogResolution: App["applyVersionLogResolution"];
   cancelVersionLogResolution: App["cancelVersionLogResolution"];
   setVersionLogConflictMode: App["setVersionLogConflictMode"];
+  setVersionLogInverse: App["setVersionLogInverse"];
 };
 
 export type PointerDownState = Readonly<{

@@ -236,6 +236,10 @@ const alignmentOps = (
     let added = 0;
     let removed = 0;
     for (const [was, now] of pairs) {
+      // the change may have written only the other field
+      if (sameValue(field, was[field], now[field])) {
+        continue;
+      }
       const b = was[field] ?? [];
       const a = now[field] ?? [];
       before[now.id] = b;

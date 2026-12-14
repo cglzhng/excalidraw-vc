@@ -189,6 +189,15 @@ runs once, after the solve, so that second hop no longer happens.
 
 ## Version control
 
+**Inverse undo is offered only for skipping a Moment of alignment ops.**
+Keep positions (`inverse.ts`) has an inverse only for `alignment` and
+`alignment-anchor` so far, and a Moment holding anything else — the links a delete releases, say — gets the plain
+skip, since keeping it active for the part that has an inverse would keep the
+rest too. Restoring a skipped Moment doesn't offer the mirror choice (add it on
+top now rather than replay it from where it was). The two Moments stay
+independent: skipping the original while its inverse is active takes back
+nothing, and nothing ties their fates together.
+
 **Replayed followers answer to today's solver, not the one that recorded
 them.** Replay re-derives alignment followers (`followAlignments.ts`) rather
 than replaying the recorded `consequentOps`, using `ALIGNMENT_FEEL_ROWS` and the
@@ -297,6 +306,13 @@ follower cut off by a separately skipped lock in the same Moment keeps its
 recorded move too, and doesn't let go. Telling them apart would mean walking
 each follower's `via` back to the gesture to see whether the path ran through
 the missing element.
+
+**A card lists only the partners an anchor held against something.** A
+partner counts as held when it stood still joined to an anchor by constraints
+the solve was pressed against (`heldByAnchors`). One linked to the anchor with
+nothing pulling on it carries no load, so it isn't listed, though it would have
+followed had the anchor been free. A group sibling of a held partner isn't
+listed either: groups aren't rows in the solve, so they aren't in its answer.
 
 **Broken alignments are only reported during a resolution session.** While one
 is open, the bar counts the hard links and gap chains that no longer hold and

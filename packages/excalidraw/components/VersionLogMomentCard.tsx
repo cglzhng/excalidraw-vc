@@ -7,6 +7,7 @@ import {
   type ArrowBinding,
   type ConsequenceReason,
   type ConsequentOp,
+  type HeldElement,
   type LogEntry,
   type LogMoment,
   type LogOperation,
@@ -853,6 +854,68 @@ const VersionLogConsequentRow: React.FC<{
   );
 };
 
+/** The anvil the canvas toggles an anchor with (`ANVIL_PATH` in
+ * `indicatorHelpers.ts`), in the consequence badges' soft form. */
+const HeldIcon: React.FC = () => {
+  const { theme } = useExcalidrawAppState();
+  const anchor = theme === THEME.DARK ? "#a8a5ff" : "#6965db";
+  return (
+    <svg width={13} height={13} viewBox="0 0 14 14" aria-hidden="true">
+      <circle cx="7" cy="7" r="5.5" fill="#ffffff" />
+      <g opacity={SOFT_BADGE_OPACITY}>
+        <circle cx="7" cy="7" r="5.5" fill="none" stroke={anchor} />
+        <path
+          d="M5.5 4H10.42V5.2L8.5 5.8L8.14 7.6L9.7 8.8V10H4.9V8.8L6.46 7.6L5.86 5.8L3.58 5.32Z"
+          fill={anchor}
+        />
+      </g>
+    </svg>
+  );
+};
+
+/**
+ * An element an anchor kept from following the card's op, in the body
+ * beside what did follow: the anchor itself, or a partner it held. Not an
+ * op, so not hoverable or filterable.
+ */
+const VersionLogHeldRow: React.FC<{ held: HeldElement }> = ({ held }) => {
+  const shortIdOf = useShortIdOf();
+  const name = formatElementLabel(held.elementType, shortIdOf(held.elementId));
+  const isAnchor = held.anchorId === held.elementId;
+  const axes = held.axes.length === 2 ? "" : ` on ${held.axes[0]}`;
+  return (
+    <div
+      className="VersionLogPanel__held"
+      title={
+        isAnchor
+          ? "anchored, so it didn't follow"
+          : "aligned to an anchor, so it didn't follow"
+      }
+      style={{
+        display: "flex",
+        alignItems: "center",
+        gap: 5,
+        padding: "2px 4px",
+        fontSize: 10.5,
+        lineHeight: 1.3,
+        opacity: 0.75,
+        borderRadius: 3,
+      }}
+    >
+      <span style={{ flex: "0 0 auto", display: "inline-flex" }}>
+        <HeldIcon />
+      </span>
+      <span style={{ flex: "1 1 auto", minWidth: 0 }}>
+        {isAnchor
+          ? `Held ${name}${axes} (anchored)`
+          : `Held ${name}${axes} by anchored ${
+              shortIdOf(held.anchorId) ?? "element"
+            }`}
+      </span>
+    </div>
+  );
+};
+
 // ----------------------------- card ---------------------------------
 
 export const VersionLogMomentCard: React.FC<{
@@ -865,6 +928,9 @@ export const VersionLogMomentCard: React.FC<{
   isCurrent: boolean;
   /** True when this moment is selectively deactivated. */
   isInactive: boolean;
+  /** True when a later, active moment takes this one back on top
+   * (`LogMoment.undoes`). */
+  isTakenBack?: boolean;
   /** The panel's clock, so every card's elapsed time agrees and they
    * can be refreshed together. */
   now: number;
@@ -889,6 +955,7 @@ export const VersionLogMomentCard: React.FC<{
   moment,
   isCurrent,
   isInactive,
+  isTakenBack,
   now,
   hardDeps,
   softDeps,
@@ -933,7 +1000,13 @@ export const VersionLogMomentCard: React.FC<{
       (cop) => !filterOps || filterOps.has(cop) || filterOps.has(op),
     ),
   );
-  const hasBody = otherOps.length > 0 || consequents.length > 0;
+  const held = visibleOps.flatMap((op) =>
+    !filterOps || filterOps.has(op)
+      ? ("heldElements" in op && op.heldElements) || []
+      : [],
+  );
+  const hasBody =
+    otherOps.length > 0 || consequents.length > 0 || held.length > 0;
   const showBody = hasBody && (isExpanded || filterOps != null);
 
   const handleJump = (e: React.MouseEvent) => {
@@ -1048,6 +1121,9 @@ export const VersionLogMomentCard: React.FC<{
               onFilterOperation={onFilterOperation}
             />
           ))}
+          {held.map((h) => (
+            <VersionLogHeldRow key={`held-${h.elementId}`} held={h} />
+          ))}
         </div>
       )}
       <div
@@ -1071,6 +1147,11 @@ export const VersionLogMomentCard: React.FC<{
           title={formatTimestamp(moment.timestamp)}
         >
           {formatElapsed(moment.timestamp, now)}
+          {moment.undoes
+            ? " · takes back an earlier change"
+            : isTakenBack
+            ? " · taken back later"
+            : ""}
         </span>
         <span
           style={{

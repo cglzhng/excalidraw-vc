@@ -20,10 +20,12 @@ import {
 } from "@excalidraw/element";
 
 import type {
+  ElementsMap,
   ExcalidrawElement,
   ExcalidrawTextElement,
 } from "@excalidraw/element/types";
 
+import { heldByAnchors } from "./followAlignments";
 import {
   composeMatrix,
   elementBoxMatrix,
@@ -387,6 +389,19 @@ const canHoldConsequents = (op: LogOperation): op is CausingOp =>
   op.kind === "rotate" ||
   op.kind === "rotate-group";
 
+/** The ops alignment follows, which an anchor can hold against. Rotation
+ * doesn't move partners at all. */
+const canHoldHeld = (
+  op: LogOperation,
+): op is Extract<
+  LogOperation,
+  { kind: "move" | "move-group" | "resize" | "resize-group" }
+> =>
+  op.kind === "move" ||
+  op.kind === "move-group" ||
+  op.kind === "resize" ||
+  op.kind === "resize-group";
+
 /** Most specific first, where a pair is coupled more than one way. */
 const REASON_RANK: Record<ConsequenceReason["kind"], number> = {
   binding: 0,
@@ -534,6 +549,8 @@ const groupOpOf = (
 
 export const buildMovementOps = (gesture: MovementGesture): Recorded => {
   const { before, after } = gesture;
+  // read twice, and a caller may hand over an iterator
+  const all = [...gesture.all];
   const changed = (id: string) => {
     const was = before(id);
     const now = after(id);
@@ -560,7 +577,7 @@ export const buildMovementOps = (gesture: MovementGesture): Recorded => {
   const seen = new Set(drivers);
   if (gesture.followsAlignments) {
     const groupMembers = new Map<string, string[]>();
-    for (const el of gesture.all) {
+    for (const el of all) {
       if (el.isDeleted) {
         continue;
       }
@@ -663,6 +680,41 @@ export const buildMovementOps = (gesture: MovementGesture): Recorded => {
       if (op) {
         absorb(op, id, { kind: "binding" });
       }
+    }
+  }
+
+  // What an anchor kept from following, in the op of the driver whose pull
+  // it held against: the anchor, by what pulled on it, and the partners it
+  // held, by the element each would have followed.
+  if (gesture.followsAlignments && ops.length > 0) {
+    const was = new Map<string, ExcalidrawElement>();
+    const now = new Map<string, ExcalidrawElement>();
+    for (const el of all) {
+      if (!el.isDeleted) {
+        was.set(el.id, el);
+        now.set(el.id, after(el.id) ?? el);
+      }
+    }
+    const held = heldByAnchors(
+      new Set(drivers),
+      was as unknown as ElementsMap,
+      now as unknown as ElementsMap,
+    );
+    for (const [id, { axes, anchorId, via }] of held) {
+      const cause = opOf.get(rootOf(id));
+      if (!cause || !canHoldHeld(cause)) {
+        continue;
+      }
+      cause.heldElements = [
+        ...(cause.heldElements ?? []),
+        {
+          elementId: id,
+          elementType: before(id)?.type,
+          axes,
+          anchorId,
+          via: via ?? reached.get(id)?.via ?? rootOf(id),
+        },
+      ];
     }
   }
 

@@ -12,6 +12,8 @@ import type {
 } from "@excalidraw/element/types";
 
 import type { AppState } from "../types";
+import { getOperationElementIds } from "./types";
+
 import type { DroppedAlignment } from "./placement";
 import type { PendingConflict, Remap } from "./types";
 
@@ -123,6 +125,33 @@ export const getPickingConflict = (
     getConflictMode(session, conflict.referentId) === "reassign"
     ? conflict
     : null;
+};
+
+/**
+ * What the session is about, among `elements`: the elements the skipped
+ * Moment's alignment ops link, for one that can be taken back on top, or
+ * else the active conflict's missing referent (a group's members). Show
+ * before draws their alignments, which the scene then has again.
+ */
+export const getSessionSubjects = (
+  session: ResolutionSession,
+  elements: Iterable<NonDeletedExcalidrawElement>,
+): NonDeletedExcalidrawElement[] => {
+  const conflict = getActiveConflict(session);
+  const ids = new Set(
+    session.inverse
+      ? session.inverse.moment.operations.flatMap(getOperationElementIds)
+      : conflict?.referentKind === "element"
+      ? [conflict.referentId]
+      : [],
+  );
+  const groupId = conflict?.referentKind === "group" ? conflict.referentId : null;
+  return Array.from(elements).filter(
+    (element) =>
+      !element.isDeleted &&
+      (ids.has(element.id) ||
+        (groupId != null && element.groupIds.includes(groupId))),
+  );
 };
 
 /** The conflict the canvas is picking for. */

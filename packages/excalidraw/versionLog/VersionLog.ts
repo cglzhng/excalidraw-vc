@@ -668,18 +668,7 @@ export class VersionLog {
       this.baselineScene = baseline;
     }
 
-    // If the cursor isn't at the head when a new moment arrives,
-    // every moment newer than the cursor is dropped from the log.
-    // 
-    // Conceptually we're starting a new branch from the cursor's position.
-    if (this.currentMomentId != null) {
-      const cursorIdx = this.moments.findIndex(
-        (m) => m.id === this.currentMomentId,
-      );
-      if (cursorIdx > 0) {
-        this.moments = this.moments.slice(cursorIdx);
-      }
-    }
+    this.branchFromCursor();
 
     // A further move or resize of what the head moved or resized is folded
     // into it (`combineMoves.ts`) — but not into a skipped head, whose change
@@ -708,6 +697,39 @@ export class VersionLog {
     // Clear the filter
     this.filter = null;
 
+    this.onChangeEmitter.trigger();
+  }
+
+  /**
+   * If the cursor isn't at the head when a new moment arrives, every moment
+   * newer than the cursor is dropped from the log. Conceptually we're
+   * starting a new branch from the cursor's position.
+   */
+  private branchFromCursor() {
+    if (this.currentMomentId != null) {
+      const cursorIdx = this.moments.findIndex(
+        (m) => m.id === this.currentMomentId,
+      );
+      if (cursorIdx > 0) {
+        this.moments = this.moments.slice(cursorIdx);
+      }
+    }
+  }
+
+  /**
+   * Put a Moment the log made itself at the head, as a recorded one would
+   * go: a conflict resolution's inverse (`inverse.ts`). Nothing is combined
+   * into or with it, since it is no gesture's.
+   */
+  public appendMoment(moment: LogMoment) {
+    this.branchFromCursor();
+    this.moments = [moment, ...this.moments];
+    if (this.moments.length > this.maxMoments) {
+      this.moments.length = this.maxMoments;
+    }
+    this.currentMomentId = moment.id;
+    this.undone = [];
+    this.filter = null;
     this.onChangeEmitter.trigger();
   }
 }

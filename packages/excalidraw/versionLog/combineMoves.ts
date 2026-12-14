@@ -23,6 +23,7 @@ import { getOperationElementIds } from "./types";
 
 import type {
   ConsequentOp,
+  HeldElement,
   LogMoment,
   LogOperation,
   TextLayoutChange,
@@ -319,6 +320,23 @@ const mergeFollowers = (
   return [...merged, ...nextByKey.values()];
 };
 
+/** What anchors held in either drag, by element: the later's anchor and
+ * path, on every axis either held it on. */
+const mergeHeld = (
+  prev: readonly HeldElement[],
+  next: readonly HeldElement[],
+): HeldElement[] => {
+  const merged = new Map(prev.map((held) => [held.elementId, held]));
+  for (const held of next) {
+    const earlier = merged.get(held.elementId);
+    merged.set(held.elementId, {
+      ...held,
+      axes: [...new Set([...(earlier?.axes ?? []), ...held.axes])],
+    });
+  }
+  return [...merged.values()];
+};
+
 /** Whether `op`, combined, takes its element back where it began, or adds
  * up to a move where it was two resizes. */
 const isUndone = (op: LogOperation) => {
@@ -370,11 +388,15 @@ export const combineMoments = (
     if (!combined || !followers || isUndone(combined)) {
       return null;
     }
-    operations.push(
-      followers.length > 0
-        ? ({ ...combined, consequentOps: followers } as LogOperation)
-        : combined,
+    const held = mergeHeld(
+      ("heldElements" in earlier && earlier.heldElements) || [],
+      ("heldElements" in op && op.heldElements) || [],
     );
+    operations.push({
+      ...combined,
+      ...(followers.length > 0 && { consequentOps: followers }),
+      ...(held.length > 0 && { heldElements: held }),
+    } as LogOperation);
   }
   if (movementTargets(operations) !== targets) {
     return null;

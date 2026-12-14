@@ -98,10 +98,15 @@ export interface ReplayResult {
  * so the session can offer the choice again — while the decision is
  * applied. The caller tells the two apart by whether the referent has a
  * tentative decision.
+ *
+ * `inverse` is a session's Keep positions, not yet in the log: the skipped
+ * Moment replayed after all, and the Moment taking it back walked after the
+ * cursor's, where Apply will put it (`inverse.ts`).
  */
 export const replayActiveOps = (
   log: VersionLog,
   tentative: ReadonlyMap<string, Remap> = new Map(),
+  inverse: { momentId: string; moment: LogMoment } | null = null,
 ): ReplayResult | null => {
   const baseline = log.getBaselineScene();
   if (baseline == null) {
@@ -159,10 +164,13 @@ export const replayActiveOps = (
   const inPlay = new Set(log.getTouchedElementIds());
 
   // Walk oldest-first (high array index → low). Stop after applying
-  // the cursor's moment.
-  for (let i = moments.length - 1; i >= cursorIdx; i--) {
-    const moment = moments[i];
-    if (inactive.has(moment.id)) {
+  // the cursor's moment, or the inverse after it.
+  const walked = moments.slice(cursorIdx).reverse();
+  if (inverse) {
+    walked.push(inverse.moment);
+  }
+  for (const moment of walked) {
+    if (inactive.has(moment.id) && moment.id !== inverse?.momentId) {
       // Moment is deactivated wholesale; nothing to apply, no
       // conflicts to record at this level — its ops simply didn't
       // happen.
