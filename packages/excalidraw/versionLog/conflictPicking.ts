@@ -15,7 +15,7 @@ import type { AppState } from "../types";
 import { getOperationElementIds } from "./types";
 
 import type { DroppedAlignment } from "./placement";
-import type { PendingConflict, Remap } from "./types";
+import type { LogMoment, PendingConflict, Remap } from "./types";
 
 export type ResolutionSession = NonNullable<AppState["versionLogResolution"]>;
 
@@ -106,15 +106,61 @@ export const getConflictMode = (
     ? "dangle"
     : "skip";
 
-/** Apply needs every conflict answered: showing before answers them all
- * at once, and a reassign needs its stand-in. */
+/** Apply needs every conflict answered — showing before answers them all
+ * at once, and a reassign needs its stand-in — and the canvas at the top,
+ * where Apply leaves the document. */
 export const canApplyResolution = (session: ResolutionSession): boolean =>
-  session.showingBefore ||
-  session.conflicts.every(
-    (c) =>
-      !session.reassigning[c.referentId] ||
-      session.decisions[c.referentId] != null,
-  );
+  isViewAtTop(session) &&
+  (session.showingBefore ||
+    session.conflicts.every(
+      (c) =>
+        !session.reassigning[c.referentId] ||
+        session.decisions[c.referentId] != null,
+    ));
+
+/** Whether a Keep positions' inverse is on top of the session's view: in
+ * the panel as a provisional card, and walked after the session's point. */
+export const showsProvisionalInverse = (session: ResolutionSession): boolean =>
+  !!session.inverse?.keep && !session.showingBefore;
+
+/** The newest point the session's view can reach: the provisional inverse,
+ * or else the session's own point. */
+export const getSessionTop = (session: ResolutionSession): string =>
+  showsProvisionalInverse(session)
+    ? session.inverse!.moment.id
+    : session.sessionCursorId;
+
+export const isViewAtTop = (session: ResolutionSession): boolean =>
+  session.viewCursorId === getSessionTop(session);
+
+/** The log's Moments as the session's view has them, newest first: the
+ * provisional inverse just above the session's point. */
+export const getSessionMoments = (
+  session: ResolutionSession,
+  moments: readonly LogMoment[],
+): LogMoment[] => {
+  if (!showsProvisionalInverse(session)) {
+    return [...moments];
+  }
+  const at = moments.findIndex((m) => m.id === session.sessionCursorId);
+  return [
+    ...moments.slice(0, at),
+    session.inverse!.moment,
+    ...moments.slice(at),
+  ];
+};
+
+/** Whether the session's view replays `momentId` skipped: as the log has
+ * it, but with the toggle reverted under Show before, and the skipped
+ * Moment kept under Keep positions. */
+export const isInactiveInSession = (
+  session: ResolutionSession,
+  inactive: ReadonlySet<string>,
+  momentId: string,
+): boolean =>
+  inactive.has(momentId) !==
+  (momentId === session.pendingMomentId &&
+    (session.showingBefore || !!session.inverse?.keep));
 
 /** The conflict the canvas is picking for, if it is picking at all. */
 export const getPickingConflict = (

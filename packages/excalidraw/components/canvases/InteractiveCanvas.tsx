@@ -282,6 +282,7 @@ const getRelevantAppStateProps = (
   hoveredAlignmentAnchorId: appState.hoveredAlignmentAnchorId,
   hoveredAlignmentIcon: appState.hoveredAlignmentIcon,
   expandedAlignmentCluster: appState.expandedAlignmentCluster,
+  versionLogAnimation: appState.versionLogAnimation,
   alignmentResizeConstraints: appState.alignmentResizeConstraints,
   alignmentResizeStretchAnchorIds: appState.alignmentResizeStretchAnchorIds,
   alignmentResizeMoverIds: appState.alignmentResizeMoverIds,

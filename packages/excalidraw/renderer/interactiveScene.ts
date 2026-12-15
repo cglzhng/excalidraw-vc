@@ -116,6 +116,7 @@ import {
   getSessionSubjects,
 } from "../versionLog/conflictPicking";
 import { describeDroppedAlignment } from "../versionLog/placement";
+import { animationGuides } from "../versionLog/animation";
 import {
   getScrollBars,
   SCROLLBAR_COLOR,
@@ -2674,7 +2675,7 @@ const _renderInteractiveScene = ({
     }
   });
 
-  const gapGuideLines = getVisibleGapGuideLines(
+  let gapGuideLines = getVisibleGapGuideLines(
     allElementsMap,
     selectedElements,
     alignmentDragMovers,
@@ -2686,11 +2687,19 @@ const _renderInteractiveScene = ({
   // the one that takes the hover and the click
   // (`getAlignmentGuideIconAt` is hit-tested first), so it has to be the
   // one on top.
-  const edgeGuideLines = getVisibleAlignmentGuideLines(
+  let edgeGuideLines = getVisibleAlignmentGuideLines(
     allElementsMap,
     selectedElements,
     alignmentDragMovers,
   );
+  // a version-log animation draws only the soft guide its step is about
+  if (appState.versionLogAnimation) {
+    ({ edgeLines: edgeGuideLines, gapLines: gapGuideLines } = animationGuides(
+      edgeGuideLines,
+      gapGuideLines,
+      appState.versionLogAnimation.badge,
+    ));
+  }
   // Where every badge actually lands: the ones crowded too close to aim
   // between collapse into a single counted badge, and the one the pointer
   // has opened fans out onto a ring. Solved once here for all the passes

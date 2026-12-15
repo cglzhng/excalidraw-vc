@@ -76,6 +76,12 @@ import type { VersionLog } from "./VersionLog";
 
 type AlignmentOp = Extract<LogOperation, { kind: "alignment" }>;
 
+/** See `replayActiveOps`. */
+export type ReplayOverrides = {
+  flip?: string;
+  append?: LogMoment;
+};
+
 export interface ReplayResult {
   snapshot: SceneSnapshot;
   /** Ops that couldn't apply because a referent was missing. */
@@ -99,14 +105,21 @@ export interface ReplayResult {
  * applied. The caller tells the two apart by whether the referent has a
  * tentative decision.
  *
- * `inverse` is a session's Keep positions, not yet in the log: the skipped
- * Moment replayed after all, and the Moment taking it back walked after the
- * cursor's, where Apply will put it (`inverse.ts`).
+ * `overrides` are a session's view of the log, which it doesn't write
+ * until Apply: `flip` replays one Moment as though its toggle were
+ * reverted (Show before; Keep positions, which keeps a skipped Moment), and
+ * `append` walks a Moment the log doesn't hold yet after the cursor's — a
+ * Keep positions' inverse, where Apply will put it (`inverse.ts`).
+ *
+ * `cursorId` replays up to a Moment other than the log's cursor, without
+ * moving it — the scenes an animation plays between (`animation.ts`), and
+ * a session's view of an earlier point.
  */
 export const replayActiveOps = (
   log: VersionLog,
   tentative: ReadonlyMap<string, Remap> = new Map(),
-  inverse: { momentId: string; moment: LogMoment } | null = null,
+  overrides: ReplayOverrides = {},
+  cursorId: string | null = log.getCurrentMomentId(),
 ): ReplayResult | null => {
   const baseline = log.getBaselineScene();
   if (baseline == null) {
@@ -133,7 +146,6 @@ export const replayActiveOps = (
 
   // Cursor index. If unset, treat as head (newest = index 0). Empty
   // log was handled by the baseline === null guard above.
-  const cursorId = log.getCurrentMomentId();
   const cursorIdx =
     cursorId == null
       ? 0
@@ -164,13 +176,13 @@ export const replayActiveOps = (
   const inPlay = new Set(log.getTouchedElementIds());
 
   // Walk oldest-first (high array index → low). Stop after applying
-  // the cursor's moment, or the inverse after it.
+  // the cursor's moment, or the one appended after it.
   const walked = moments.slice(cursorIdx).reverse();
-  if (inverse) {
-    walked.push(inverse.moment);
+  if (overrides.append) {
+    walked.push(overrides.append);
   }
   for (const moment of walked) {
-    if (inactive.has(moment.id) && moment.id !== inverse?.momentId) {
+    if (inactive.has(moment.id) !== (moment.id === overrides.flip)) {
       // Moment is deactivated wholesale; nothing to apply, no
       // conflicts to record at this level — its ops simply didn't
       // happen.

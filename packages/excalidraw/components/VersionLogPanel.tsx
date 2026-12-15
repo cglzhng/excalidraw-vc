@@ -4,7 +4,13 @@ import {
   findDependencies,
   findRelatedOps,
 } from "../versionLog/dependencyAnalysis";
+import { ANIMATE_VERSION_LOG_JUMPS } from "../versionLog/animation";
+import {
+  getSessionMoments,
+  isInactiveInSession,
+} from "../versionLog/conflictPicking";
 import { computeHoverPreview } from "../versionLog/hoverPreview";
+import { useUIAppState } from "../context/ui-appState";
 
 import { useApp, useExcalidrawSetAppState } from "./App";
 import {
@@ -238,13 +244,32 @@ export const VersionLogPanel: React.FC = () => {
     [log],
   );
 
-  const onJump = app.jumpToVersionLogMoment;
+  const onJump = ANIMATE_VERSION_LOG_JUMPS
+    ? app.animateVersionLogTo
+    : app.jumpToVersionLogMoment;
   const onToggleActive = app.toggleVersionLogMoment;
 
-  const moments = useVersionLogMoments(log);
-  const cursorId = useVersionLogCursor(log);
+  // A conflict-resolution session shows the log as its view has it: the
+  // provisional inverse on top under Keep positions, which Moments its
+  // view replays skipped, and its own view cursor — the log's stays at the
+  // session's point until it ends. Skip and Restore wait for it to end.
+  const session = useUIAppState().versionLogResolution;
+  const logMoments = useVersionLogMoments(log);
+  const logCursorId = useVersionLogCursor(log);
   const depHighlight = useVersionLogDependencyHighlight(log);
-  const inactiveIds = useVersionLogInactive(log);
+  const logInactiveIds = useVersionLogInactive(log);
+  const moments = session
+    ? getSessionMoments(session, logMoments)
+    : logMoments;
+  const cursorId = session ? session.viewCursorId : logCursorId;
+  const inactiveIds = session
+    ? new Set(
+        moments
+          .filter((m) => isInactiveInSession(session, logInactiveIds, m.id))
+          .map((m) => m.id),
+      )
+    : logInactiveIds;
+  const provisionalId = session?.inverse?.moment.id ?? null;
   const skippedOps = useVersionLogSkipped(log);
   const filter = useVersionLogFilter(log);
 
@@ -363,8 +388,9 @@ export const VersionLogPanel: React.FC = () => {
               skippedOps={skippedOps}
               filterOps={shownOps ?? undefined}
               focusOp={focusOp}
+              isProvisional={moment.id === provisionalId}
               onJump={onJump}
-              onToggleActive={onToggleActive}
+              onToggleActive={session ? undefined : onToggleActive}
               onHoverOperation={onHoverOperation}
               onFilterOperation={onFilterOperation}
             />

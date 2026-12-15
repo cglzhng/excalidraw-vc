@@ -24,6 +24,7 @@ import {
   canLeaveDangling,
   getActiveConflict,
   getConflictMode,
+  isViewAtTop,
 } from "../versionLog/conflictPicking";
 import { isDanglingAlignment } from "../versionLog/brokenAlignments";
 import { describeDroppedAlignment } from "../versionLog/placement";
@@ -223,6 +224,8 @@ export const VersionLogConflicts: React.FC = () => {
             title={
               canApplyResolution(session)
                 ? "Apply these choices (Enter)"
+                : !isViewAtTop(session)
+                ? "Jump back to the newest moment to apply"
                 : "Pick an element on the canvas to reassign to first"
             }
           >

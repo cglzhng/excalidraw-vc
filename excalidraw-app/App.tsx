@@ -727,7 +727,9 @@ const ExcalidrawWrapper = () => {
       !LocalData.isSavePaused() &&
       // a version-log conflict session shows choices not yet applied;
       // the scene is saved once it ends, either way
-      !appState.versionLogResolution
+      !appState.versionLogResolution &&
+      // nor is a frame of a version-log animation
+      !appState.versionLogAnimation
     ) {
       LocalData.save(elements, appState, files, () => {
         if (excalidrawAPI) {

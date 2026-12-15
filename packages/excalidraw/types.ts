@@ -267,6 +267,7 @@ export type InteractiveCanvasAppState = Readonly<
     hoveredAlignmentAnchorId: AppState["hoveredAlignmentAnchorId"];
     hoveredAlignmentIcon: AppState["hoveredAlignmentIcon"];
     expandedAlignmentCluster: AppState["expandedAlignmentCluster"];
+    versionLogAnimation: AppState["versionLogAnimation"];
     alignmentResizeConstraints: AppState["alignmentResizeConstraints"];
     alignmentResizeStretchAnchorIds: AppState["alignmentResizeStretchAnchorIds"];
     alignmentResizeMoverIds: AppState["alignmentResizeMoverIds"];
@@ -517,9 +518,18 @@ export interface AppState {
    *    elements somewhere else: the Moment that would do it, and whether
    *    the user chose it (Keep positions) over the skip (Replay without
    *    it). Apply then restores the skipped Moment and appends this one.
+   *  - `sessionCursorId`: the log's cursor when the session opened, which
+   *    it leaves there. Conflicts and decisions are worked out at this
+   *    point, wherever the canvas is looking.
+   *  - `viewCursorId`: the point the canvas shows, under the session's
+   *    decisions — moved by the panel's Jump. The provisional inverse's id
+   *    when it shows Keep positions' inverse on top. Apply waits for it to
+   *    be at the top (`getSessionTop`).
    */
   versionLogResolution: {
     pendingMomentId: string;
+    sessionCursorId: string;
+    viewCursorId: string;
     conflicts: import("./versionLog/types").PendingConflict[];
     inverse: {
       moment: import("./versionLog/types").LogMoment;
@@ -545,6 +555,18 @@ export interface AppState {
       dropped: readonly import("./versionLog/placement").DroppedAlignment[];
     };
     viewModeBefore: boolean;
+  } | null;
+  /**
+   * Set while Moments are being played back as an animation
+   * (`versionLog/animation.ts`): the scene shows frames between replays,
+   * none of them a state to keep, so the host holds its autosave until it
+   * ends. `targetMomentId` is where it ends, and `badge` the link or chain
+   * the playing step locks or releases — the one soft guide still drawn
+   * (`animationGuides`).
+   */
+  versionLogAnimation: {
+    targetMomentId: string;
+    badge: import("./versionLog/animation").StepFocus["badge"];
   } | null;
   /**
    * set when a new text is created or when an existing text is being edited
@@ -1498,6 +1520,7 @@ export type AppClassProperties = {
   recordChangesSince: App["recordChangesSince"];
   recordMovement: App["recordMovement"];
   jumpToVersionLogMoment: App["jumpToVersionLogMoment"];
+  animateVersionLogTo: App["animateVersionLogTo"];
   toggleVersionLogMoment: App["toggleVersionLogMoment"];
   undoVersionLogMoment: App["undoVersionLogMoment"];
   redoVersionLogMoment: App["redoVersionLogMoment"];

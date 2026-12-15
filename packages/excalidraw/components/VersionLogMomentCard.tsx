@@ -931,6 +931,9 @@ export const VersionLogMomentCard: React.FC<{
   /** True when a later, active moment takes this one back on top
    * (`LogMoment.undoes`). */
   isTakenBack?: boolean;
+  /** True for a conflict-resolution session's Keep positions inverse, not
+   * in the log until Apply: drawn dashed. */
+  isProvisional?: boolean;
   /** The panel's clock, so every card's elapsed time agrees and they
    * can be refreshed together. */
   now: number;
@@ -956,6 +959,7 @@ export const VersionLogMomentCard: React.FC<{
   isCurrent,
   isInactive,
   isTakenBack,
+  isProvisional,
   now,
   hardDeps,
   softDeps,
@@ -1028,9 +1032,9 @@ export const VersionLogMomentCard: React.FC<{
         marginBottom: 10,
         padding: 6,
         // Accent the current card so it stands out from the timeline.
-        border: isCurrent
-          ? "1px solid var(--vlog-primary)"
-          : "1px solid var(--vlog-card-border)",
+        border: `1px ${isProvisional ? "dashed" : "solid"} ${
+          isCurrent ? "var(--vlog-primary)" : "var(--vlog-card-border)"
+        }`,
         borderRadius: 6,
         background: isCurrent ? "var(--vlog-current-bg)" : "var(--vlog-card-bg)",
         // Selectively-deactivated cards fade out so the timeline
@@ -1147,7 +1151,9 @@ export const VersionLogMomentCard: React.FC<{
           title={formatTimestamp(moment.timestamp)}
         >
           {formatElapsed(moment.timestamp, now)}
-          {moment.undoes
+          {isProvisional
+            ? " · will take it back on Apply"
+            : moment.undoes
             ? " · takes back an earlier change"
             : isTakenBack
             ? " · taken back later"

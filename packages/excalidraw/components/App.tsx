@@ -349,6 +349,11 @@ import {
   drawsDifferently,
   getConflictHover,
   getPickingConflict,
+  getSessionMoments,
+  getSessionTop,
+  isInactiveInSession,
+  isViewAtTop,
+  showsProvisionalInverse,
   toRemaps,
 } from "../versionLog/conflictPicking";
 import type {
@@ -359,6 +364,19 @@ import type {
 import type { DroppedAlignment } from "../versionLog/placement";
 import type { LogMoment, Remap } from "../versionLog/types";
 import { inverseMatters, inverseMoment } from "../versionLog/inverse";
+import {
+  STEP_DURATION,
+  animationGuides,
+  isFocusEdgeGuide,
+  isFocusGapGuide,
+  planSteps,
+  sceneAt,
+  sceneFrames,
+  stepFocus,
+  stepProgress,
+} from "../versionLog/animation";
+import type { AnimationStep, StepFocus } from "../versionLog/animation";
+import type { SceneSnapshot } from "../versionLog/applyOps";
 import { defaultLang, getLanguage, languages, setLanguage, t } from "../i18n";
 
 import {
@@ -648,6 +666,22 @@ const MAX_EMBEDDABLE_VIEWPORT_SCALE = 4;
 type StandInPreview = {
   preview: AppState["versionLogHoverPreview"];
   dropped: readonly DroppedAlignment[];
+};
+
+/**
+ * What a version-log animation plays (`App.animateVersionLogTo`): the log
+ * itself, or a conflict-resolution session's view of it. The driver is the
+ * same; where the steps come from, where each scene comes from, what marks
+ * the Moment playing and how it ends are the source's.
+ */
+type VersionLogAnimationSource = {
+  /** the point it starts from */
+  startId: string;
+  steps: AnimationStep[];
+  sceneAt: (cursorId: string) => SceneSnapshot | null;
+  showCursor: (cursorId: string) => void;
+  /** leave the scene at the target as the source would without playing */
+  finish: () => void;
 };
 
 const gesture: Gesture = {
@@ -4189,6 +4223,11 @@ class App extends React.Component<AppProps, AppState> {
     this.props.onExcalidrawAPI?.(null);
     this.elementRenderOverrides = new Map();
     this.elementRenderOffsets = new Map();
+    if (this.versionLogAnimation) {
+      this.ownerWindow.cancelAnimationFrame(this.versionLogAnimation.frame);
+      this.removeVersionLogAnimationListeners();
+      this.versionLogAnimation = null;
+    }
 
     (this.ownerWindow as any).launchQueue?.setConsumer(() => {});
 
@@ -5360,8 +5399,12 @@ class App extends React.Component<AppProps, AppState> {
       this.versionLogResolutionBefore = new Map(
         this.scene.getElementsMapIncludingDeleted(),
       );
+      const cursorId =
+        this.versionLog.getCurrentMomentId() ??
+        this.versionLog.getMoments()[0].id;
       this.refreshVersionLogResolution({
         pendingMomentId,
+        sessionCursorId: cursorId,
         inverse: inverse && { moment: inverse, keep: false },
         decisions: {},
         reassigning: {},
@@ -5393,8 +5436,8 @@ class App extends React.Component<AppProps, AppState> {
       return null;
     }
     const kept = replayActiveOps(this.versionLog, new Map(), {
-      momentId,
-      moment: inverse,
+      flip: momentId,
+      append: inverse,
     });
     return kept && inverseMatters(skipped.snapshot, kept.snapshot)
       ? inverse
@@ -5414,11 +5457,15 @@ class App extends React.Component<AppProps, AppState> {
    * the replay under the pick moves the stand-in's new partners to it, so
    * measured again the others would no longer line up.
    *
-   * The scene is committed as it would be after Apply, but with view
-   * mode held on, so nothing can be edited until the session ends.
+   * The conflicts are worked out at the session's own point, and the
+   * canvas shows the top (`getSessionTop`) — wherever a Jump had left the
+   * view, a decision brings it back without playing anything, so the
+   * view is never part of what is decided. View mode is held on, so
+   * nothing can be edited until the session ends.
    */
   private refreshVersionLogResolution = (session: {
     pendingMomentId: string;
+    sessionCursorId: string;
     inverse: ResolutionSession["inverse"];
     decisions: Readonly<Record<string, string | null>>;
     reassigning: Readonly<Record<string, true>>;
@@ -5438,8 +5485,9 @@ class App extends React.Component<AppProps, AppState> {
         this.versionLog,
         toRemaps(decisions, kinds, session.dangling, session.standInEdges),
         session.inverse?.keep
-          ? { momentId: session.pendingMomentId, moment: session.inverse.moment }
-          : null,
+          ? { flip: session.pendingMomentId, append: session.inverse.moment }
+          : {},
+        session.sessionCursorId,
       );
       if (replay == null) {
         return;
@@ -5505,32 +5553,73 @@ class App extends React.Component<AppProps, AppState> {
             );
     }
 
+    const next: ResolutionSession = {
+      ...session,
+      // set just below: a decision shows its result at the top, so the
+      // view a Jump left elsewhere goes back there
+      viewCursorId: session.sessionCursorId,
+      conflicts,
+      decisions,
+      reassigning,
+      dangling,
+      standInEdges,
+      activeReferentId,
+      ghosts,
+      // the next pointer move asks again, of the scene as it now is
+      hover: null,
+      // the scene now shows the decisions' result
+      showingBefore: false,
+      replayIssues: {
+        broken: findBrokenAlignments(replay.snapshot),
+        dropped: replay.dropped,
+      },
+    };
+    next.viewCursorId = getSessionTop(next);
     this.commitReplay(replay);
     this.setState({
-      versionLogResolution: {
-        ...session,
-        conflicts,
-        decisions,
-        reassigning,
-        dangling,
-        standInEdges,
-        activeReferentId,
-        ghosts,
-        // the next pointer move asks again, of the scene as it now is
-        hover: null,
-        // the scene now shows the decisions' result
-        showingBefore: false,
-        replayIssues: {
-          broken: findBrokenAlignments(replay.snapshot),
-          dropped: replay.dropped,
-        },
-      },
+      versionLogResolution: next,
       versionLogHoverPreview: null,
       viewModeEnabled: true,
       // the decisions are made in the version-log sidebar, and the
       // canvas names elements by short id only while it is open
       openSidebar: { name: DEFAULT_SIDEBAR.name, tab: VERSION_LOG_SIDEBAR_TAB },
     });
+  };
+
+  /**
+   * What the session shows at `cursorId` (its view cursor by default): the
+   * log up to that point under the session's decisions — or, under Show
+   * before, with the toggle reverted and no decisions, since the conflicts
+   * they answer don't arise. Keep positions keeps the skipped Moment, and
+   * its provisional inverse is walked after the session's point.
+   */
+  private replayVersionLogSession = (
+    session: ResolutionSession,
+    cursorId: string = session.viewCursorId,
+  ): ReturnType<typeof replayActiveOps> => {
+    const atInverse =
+      showsProvisionalInverse(session) &&
+      cursorId === session.inverse!.moment.id;
+    return replayActiveOps(
+      this.versionLog,
+      session.showingBefore
+        ? new Map()
+        : toRemaps(
+            session.decisions,
+            new Map(
+              session.conflicts.map((c) => [c.referentId, c.referentKind]),
+            ),
+            session.dangling,
+            session.standInEdges,
+          ),
+      {
+        ...((session.showingBefore || session.inverse?.keep) && {
+          flip: session.pendingMomentId,
+        }),
+        ...(atInverse && { append: session.inverse!.moment }),
+      },
+      atInverse ? session.sessionCursorId : cursorId,
+    );
   };
 
   private commitReplay = (
@@ -5586,7 +5675,8 @@ class App extends React.Component<AppProps, AppState> {
   ): Readonly<Record<string, AlignmentEdge>> => {
     const conflict = session.conflicts.find((c) => c.referentId === referentId);
     let elementsMap: ElementsMap = this.scene.getNonDeletedElementsMap();
-    if (session.decisions[referentId] != null) {
+    // the canvas is that scene only when it shows the session's own point
+    if (session.decisions[referentId] != null || !isViewAtTop(session)) {
       const skipped = replayActiveOps(
         this.versionLog,
         toRemaps(
@@ -5636,8 +5726,11 @@ class App extends React.Component<AppProps, AppState> {
       hover?.kind === "pick" ? CURSOR_TYPE.POINTER : CURSOR_TYPE.GRAB,
     );
 
+    // the preview is what the pick changes at the session's point, drawn
+    // over the canvas — which shows that point only at the top
     const standIn =
       conflict &&
+      isViewAtTop(session) &&
       hover?.kind === "pick" &&
       hover.id !== session.decisions[conflict.referentId]
         ? this.getVersionLogStandInPreview(conflict.referentId, hover.id)
@@ -5834,28 +5927,50 @@ class App extends React.Component<AppProps, AppState> {
   };
 
   /**
-   * Commit the scene as it was before the toggle. A replay with the
-   * toggle reverted rather than the scene captured when the session
-   * opened: a replay stamps a version the store adopts, where the
-   * captured copies are older than what it has seen since.
+   * Commit the scene as it was before the toggle, at the session's point —
+   * the top, which choosing an option always goes back to. A replay with
+   * the toggle reverted rather than the scene captured when the session
+   * opened: a replay stamps a version the store adopts, where the captured
+   * copies are older than what it has seen since.
    */
   private showVersionLogStateBefore = (session: ResolutionSession): void => {
     if (session.showingBefore) {
       return;
     }
-    this.versionLog.toggleMomentActive(session.pendingMomentId);
-    const replay = replayActiveOps(this.versionLog);
-    this.versionLog.toggleMomentActive(session.pendingMomentId);
+    this.showVersionLogSessionView({
+      ...session,
+      hover: null,
+      showingBefore: true,
+      viewCursorId: session.sessionCursorId,
+    });
+  };
+
+  /**
+   * Commit what `session` shows at its view cursor and make it the
+   * session — a Jump inside it, or Show before. Only the canvas changes;
+   * the conflicts and their decisions are the session's point's.
+   */
+  private showVersionLogSessionView = (session: ResolutionSession): void => {
+    const replay = this.replayVersionLogSession(session);
     if (replay == null) {
       return;
     }
-    // the log's skipped marks stay the session's: this is only a look
+    // the log's skipped marks are for the panel, and stay the session
+    // point's: this is only a look
     this.updateScene({
       elements: syncInvalidIndices(Array.from(replay.snapshot.values())),
       captureUpdate: CaptureUpdateAction.NEVER,
     });
     this.setState({
-      versionLogResolution: { ...session, hover: null, showingBefore: true },
+      versionLogResolution: {
+        ...session,
+        replayIssues: session.showingBefore
+          ? session.replayIssues
+          : {
+              broken: findBrokenAlignments(replay.snapshot),
+              dropped: replay.dropped,
+            },
+      },
       versionLogHoverPreview: null,
     });
   };
@@ -5894,8 +6009,23 @@ class App extends React.Component<AppProps, AppState> {
    * NOT re-enter the durable-increment emitter.
    */
   public jumpToVersionLogMoment = (targetMomentId: string): boolean => {
-    if (this.state.versionLogResolution) {
-      return false;
+    const session = this.state.versionLogResolution;
+    if (session) {
+      // the session's view moves; the log's cursor stays at its point
+      if (
+        session.viewCursorId === targetMomentId ||
+        !getSessionMoments(session, this.versionLog.getMoments()).some(
+          (m) => m.id === targetMomentId,
+        )
+      ) {
+        return false;
+      }
+      this.showVersionLogSessionView({
+        ...session,
+        viewCursorId: targetMomentId,
+        hover: null,
+      });
+      return true;
     }
     const moments = this.versionLog.getMoments();
     if (!moments.some((m) => m.id === targetMomentId)) {
@@ -5934,6 +6064,397 @@ class App extends React.Component<AppProps, AppState> {
     this.versionLog.setSkippedByReplay(replay.skipped);
 
     return true;
+  };
+
+  /** The animation playing, if any (`animateVersionLogTo`). */
+  private versionLogAnimation: {
+    targetMomentId: string;
+    source: VersionLogAnimationSource;
+    steps: AnimationStep[];
+    index: number;
+    stepStart: number;
+    /** the scenes the step starts and ends on; the next starts from `to` */
+    from: SceneSnapshot;
+    to: SceneSnapshot;
+    /** the step's frames (`sceneFrames`) */
+    frames: ReturnType<typeof sceneFrames>;
+    /** what the last frame committed, so an unchanged one isn't again */
+    lastFrame: {
+      index: number;
+      t: number;
+      switched: boolean;
+      appStateKey: string;
+    } | null;
+    focus: StepFocus;
+    /** where the step's badge is drawn, and the cluster opened to show it */
+    badge: { icon: [number, number]; cluster: [number, number] | null } | null;
+    frame: number;
+  } | null = null;
+
+  /**
+   * Move the document to `targetMomentId` by playing every Moment between
+   * here and there (`versionLog/animation.ts`), one step each, done going
+   * forward and undone going back; the scene ends as the instant jump
+   * leaves it. In a conflict-resolution session it plays the session's
+   * view instead, and moves only that (`getVersionLogSessionAnimationSource`).
+   * Any key or pointer press ends it there at once, so a click meant for
+   * the editor lands on the real scene, not a frame.
+   */
+  public animateVersionLogTo = (targetMomentId: string): boolean => {
+    this.finishVersionLogAnimation();
+    const source = this.state.versionLogResolution
+      ? this.getVersionLogSessionAnimationSource(targetMomentId)
+      : this.getVersionLogAnimationSource(targetMomentId);
+    const steps = source?.steps ?? [];
+    const from = steps.length > 0 ? source!.sceneAt(source!.startId) : null;
+    if (!source || !from) {
+      return this.jumpToVersionLogMoment(targetMomentId);
+    }
+    this.versionLogAnimation = {
+      targetMomentId,
+      source,
+      steps,
+      index: -1,
+      stepStart: 0,
+      from,
+      to: from,
+      frames: () => [],
+      lastFrame: null,
+      focus: { select: [], badge: null, anchor: null },
+      badge: null,
+      frame: 0,
+    };
+    this.ownerWindow.addEventListener(
+      "keydown",
+      this.stopVersionLogAnimationByKey,
+      true,
+    );
+    this.ownerWindow.addEventListener(
+      "pointerdown",
+      this.finishVersionLogAnimation,
+      true,
+    );
+    this.setState({ versionLogAnimation: { targetMomentId, badge: null } });
+    this.beginVersionLogAnimationStep(0, from);
+    this.versionLogAnimation.frame = this.ownerWindow.requestAnimationFrame(
+      this.tickVersionLogAnimation,
+    );
+    return true;
+  };
+
+  /**
+   * Playing the log itself: its Moments as it has them, each step's scene a
+   * replay at that point, and the log's cursor following along for the
+   * panel. It ends with the instant jump.
+   */
+  private getVersionLogAnimationSource = (
+    targetMomentId: string,
+  ): VersionLogAnimationSource | null => {
+    const log = this.versionLog;
+    const startId = log.getCurrentMomentId() ?? log.getMoments()[0]?.id;
+    if (!startId) {
+      return null;
+    }
+    const inactive = log.getInactiveMomentIds();
+    return {
+      startId,
+      steps: planSteps(
+        log.getMoments(),
+        (id) => inactive.has(id),
+        startId,
+        targetMomentId,
+      ),
+      sceneAt: (cursorId) => sceneAt(log, cursorId),
+      showCursor: (cursorId) => log.setCurrentMomentId(cursorId),
+      finish: () => {
+        // the cursor followed the steps, so it may already be at the
+        // target, where the jump would do nothing and leave a frame on the
+        // canvas
+        log.setCurrentMomentId(startId);
+        this.jumpToVersionLogMoment(targetMomentId);
+      },
+    };
+  };
+
+  /**
+   * Playing a conflict-resolution session's view: the log as the session
+   * has it — the toggle reverted under Show before, the skipped Moment
+   * kept under Keep positions with its provisional inverse on top — each
+   * step's scene a replay under the session's decisions. Its view cursor
+   * follows along, and it ends on the session's own view of the target.
+   */
+  private getVersionLogSessionAnimationSource = (
+    targetMomentId: string,
+  ): VersionLogAnimationSource | null => {
+    const start = this.state.versionLogResolution;
+    if (!start) {
+      return null;
+    }
+    const inactive = this.versionLog.getInactiveMomentIds();
+    // the session as it now stands: a step changes its view cursor
+    const current = () => this.state.versionLogResolution;
+    return {
+      startId: start.viewCursorId,
+      steps: planSteps(
+        getSessionMoments(start, this.versionLog.getMoments()),
+        (id) => isInactiveInSession(start, inactive, id),
+        start.viewCursorId,
+        targetMomentId,
+      ),
+      sceneAt: (cursorId) =>
+        this.replayVersionLogSession(start, cursorId)?.snapshot ?? null,
+      showCursor: (cursorId) => {
+        const session = current();
+        if (session) {
+          this.setState({
+            versionLogResolution: { ...session, viewCursorId: cursorId },
+          });
+        }
+      },
+      finish: () => {
+        const session = current();
+        if (session) {
+          this.showVersionLogSessionView({
+            ...session,
+            viewCursorId: targetMomentId,
+            hover: null,
+          });
+        }
+      },
+    };
+  };
+
+  /**
+   * A key stops the animation and goes no further: pressed to stop it, it
+   * isn't meant for the editor — Esc would otherwise cancel a resolution
+   * session, Delete delete the step's selection. A pointer press does go
+   * on, so a click on another Jump plays from where this one ends.
+   */
+  private stopVersionLogAnimationByKey = (event: KeyboardEvent): void => {
+    event.preventDefault();
+    event.stopPropagation();
+    this.finishVersionLogAnimation();
+  };
+
+  private removeVersionLogAnimationListeners = (): void => {
+    this.ownerWindow.removeEventListener(
+      "keydown",
+      this.stopVersionLogAnimationByKey,
+      true,
+    );
+    this.ownerWindow.removeEventListener(
+      "pointerdown",
+      this.finishVersionLogAnimation,
+      true,
+    );
+  };
+
+  private tickVersionLogAnimation = (now: number): void => {
+    const animation = this.versionLogAnimation;
+    if (!animation) {
+      return;
+    }
+    let elapsed = now - animation.stepStart;
+    if (elapsed >= STEP_DURATION) {
+      if (animation.index + 1 >= animation.steps.length) {
+        this.finishVersionLogAnimation();
+        return;
+      }
+      this.beginVersionLogAnimationStep(animation.index + 1, animation.to, now);
+      elapsed = 0;
+    }
+    const { t, switched, lit } = stepProgress(elapsed);
+    this.showVersionLogAnimationFrame(t, switched, lit);
+    animation.frame = this.ownerWindow.requestAnimationFrame(
+      this.tickVersionLogAnimation,
+    );
+  };
+
+  /**
+   * Start step `index` from `from`, the scene the last one ended on. The
+   * source's cursor follows along, so the panel marks the Moment playing;
+   * the replays the steps play between name their own cursor, so it moving
+   * changes none of them.
+   */
+  private beginVersionLogAnimationStep = (
+    index: number,
+    from: SceneSnapshot,
+    // the frame's own clock, which every tick measures against
+    now: number = this.ownerWindow.performance.now(),
+  ): void => {
+    const animation = this.versionLogAnimation!;
+    const step = animation.steps[index];
+    animation.index = index;
+    animation.from = from;
+    animation.to = animation.source.sceneAt(step.cursorId) ?? from;
+    animation.frames = sceneFrames(from, animation.to);
+    animation.focus = stepFocus(step.moment);
+    animation.stepStart = now;
+    animation.badge = null;
+    animation.source.showCursor(
+      step.direction === "forward" ? step.moment.id : step.cursorId,
+    );
+    // the scene before the step, with its focus selected: where the badge
+    // the user would have clicked is
+    this.showVersionLogAnimationFrame(0, false, false);
+    if (animation.focus.badge) {
+      animation.badge = this.findVersionLogAnimationBadge(
+        animation.focus.badge,
+        animation.focus.select,
+      );
+    }
+  };
+
+  private showVersionLogAnimationFrame = (
+    t: number,
+    switched: boolean,
+    lit: boolean,
+  ): void => {
+    const animation = this.versionLogAnimation!;
+    const hoveredIcon = lit ? animation.badge?.icon ?? null : null;
+    const hoveredAnchor = lit ? animation.focus.anchor : null;
+    // Most frames change only the elements, and the lead-in and the hold
+    // change nothing at all: committed every frame regardless, the scene
+    // and the whole React tree would be rebuilt sixty times a second for
+    // nothing
+    const appStateKey = [
+      animation.index,
+      hoveredIcon?.join(","),
+      hoveredAnchor,
+      animation.badge?.cluster?.join(","),
+    ].join("|");
+    const last = animation.lastFrame;
+    const sameScene =
+      last?.index === animation.index &&
+      last.t === t &&
+      last.switched === switched;
+    const sameAppState = last?.appStateKey === appStateKey;
+    if (sameScene && sameAppState) {
+      return;
+    }
+    animation.lastFrame = { index: animation.index, t, switched, appStateKey };
+    // on the canvas at some point in the step: a deleted driver stays
+    // selected as it fades
+    const live = (id: string) =>
+      [animation.from, animation.to].some(
+        (scene) => scene.get(id) && !scene.get(id)!.isDeleted,
+      );
+    this.updateScene({
+      elements: sameScene
+        ? undefined
+        : syncInvalidIndices(animation.frames(t, switched)),
+      appState: sameAppState
+        ? undefined
+        : {
+            selectedElementIds: Object.fromEntries(
+              animation.focus.select
+                .filter(live)
+                .map((id) => [id, true as const]),
+            ),
+            selectedGroupIds: {},
+            versionLogAnimation: {
+              targetMomentId: animation.targetMomentId,
+              badge: animation.focus.badge,
+            },
+            hoveredAlignmentIcon: hoveredIcon,
+            hoveredAlignmentAnchorId: hoveredAnchor,
+            expandedAlignmentCluster: animation.badge?.cluster ?? null,
+          },
+      captureUpdate: CaptureUpdateAction.NEVER,
+    });
+  };
+
+  /**
+   * Where the badge for `badge`'s link or chain is drawn with `select`
+   * selected, in the scene as it stands, laid out as the renderer lays it
+   * out. A badge folded into a cluster is found by opening each cluster in
+   * turn, and that cluster is opened for the step, as a pointer reaching
+   * for it would have.
+   */
+  private findVersionLogAnimationBadge = (
+    badge: NonNullable<StepFocus["badge"]>,
+    select: readonly string[],
+  ): NonNullable<NonNullable<typeof this.versionLogAnimation>["badge"]> | null => {
+    const elementsMap = this.scene.getNonDeletedElementsMap();
+    const selected = select.flatMap((id) => elementsMap.get(id) ?? []);
+    const zoom = this.state.zoom.value;
+    // filtered as the renderer filters them while the animation plays
+    const { edgeLines, gapLines } = animationGuides(
+      getVisibleAlignmentGuideLines(elementsMap, selected, null),
+      getVisibleGapGuideLines(elementsMap, selected, null),
+      badge,
+    );
+    const layOut = (expanded: [number, number] | null) =>
+      layOutAlignmentBadges(
+        edgeLines,
+        gapLines,
+        zoom,
+        expanded,
+        getSceneDanglingAlignmentLines(elementsMap, zoom, null),
+      );
+    const find = (
+      layout: ReturnType<typeof layOut>,
+    ): { icon: [number, number]; hidden: boolean } | null => {
+      if (badge.kind === "gap") {
+        const line = layout.gapLines.find(({ guide }) =>
+          isFocusGapGuide(guide, badge),
+        );
+        const span = line?.spans.find((s) => !s.badgeHidden) ?? line?.spans[0];
+        return span ? { icon: span.icon, hidden: !!span.badgeHidden } : null;
+      }
+      const line = layout.edgeLines.find(({ guide }) =>
+        isFocusEdgeGuide(guide, badge),
+      );
+      return line ? { icon: line.icon, hidden: !!line.badgeHidden } : null;
+    };
+    const layout = layOut(null);
+    const found = find(layout);
+    if (!found) {
+      return null;
+    }
+    if (!found.hidden) {
+      return { icon: found.icon, cluster: null };
+    }
+    for (const cluster of layout.clusters) {
+      const opened = find(layOut(cluster.center));
+      if (opened && !opened.hidden) {
+        return { icon: opened.icon, cluster: cluster.center };
+      }
+    }
+    return null;
+  };
+
+  /** End the animation where it was going: the instant jump's scene, with
+   * the last step's elements left selected, so the selection doesn't jump
+   * away from what was just shown changing. */
+  private finishVersionLogAnimation = (): void => {
+    const animation = this.versionLogAnimation;
+    if (!animation) {
+      return;
+    }
+    this.ownerWindow.cancelAnimationFrame(animation.frame);
+    this.removeVersionLogAnimationListeners();
+    this.versionLogAnimation = null;
+    // cleared first, so the host's autosave (held meanwhile) sees the
+    // scene the jump commits
+    this.setState({
+      versionLogAnimation: null,
+      hoveredAlignmentIcon: null,
+      hoveredAlignmentAnchorId: null,
+      expandedAlignmentCluster: null,
+    });
+    animation.source.finish();
+    // of those, what the jump's scene still has — a step that deleted
+    // something leaves it selected only while it fades
+    const elementsMap = this.scene.getNonDeletedElementsMap();
+    this.setState({
+      selectedElementIds: Object.fromEntries(
+        animation.focus.select
+          .filter((id) => elementsMap.has(id))
+          .map((id) => [id, true as const]),
+      ),
+      selectedGroupIds: {},
+    });
   };
 
   /**
